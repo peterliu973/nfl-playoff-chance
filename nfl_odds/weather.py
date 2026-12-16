@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
+import numpy as np
 import requests
 
 from .espn import DATA_DIR, Game, get_json
@@ -76,13 +77,55 @@ def _archive_path(abbr: str, through_season: int):
     return DATA_DIR / f"archive_{abbr}_{through_season}.json"
 
 
+_EPOCH = datetime(2000, 1, 1)
+
+
+def _hour_index(key: str) -> int:
+    """Hours since 2000-01-01 for an Open-Meteo time key "YYYY-MM-DDTHH:00"."""
+    dt = datetime(int(key[0:4]), int(key[5:7]), int(key[8:10]), int(key[11:13]))
+    return int((dt - _EPOCH).total_seconds()) // 3600
+
+
+class HourlyTable:
+    """Hourly weather rows keyed like Open-Meteo ("YYYY-MM-DDTHH:00"), stored as one
+    contiguous float32 array (NaN = no data). Same `in` / `[]` interface as the dict it
+    replaces, at about a tenth of the memory: ten seasons of a stadium is ~1.3 MB
+    instead of ~10 MB of Python strings, lists and floats."""
+    __slots__ = ("start", "values")
+
+    def __init__(self, rows: dict[str, list]):
+        if not rows:
+            self.start, self.values = 0, np.empty((0, 4), np.float32)
+            return
+        idx = np.fromiter((_hour_index(k) for k in rows), dtype=np.int64, count=len(rows))
+        self.start = int(idx.min())
+        self.values = np.full((int(idx.max()) - self.start + 1, 4), np.nan, np.float32)
+        self.values[idx - self.start] = np.asarray(list(rows.values()), dtype=np.float32)
+
+    def _row(self, key: str) -> int:
+        i = _hour_index(key) - self.start
+        return i if 0 <= i < len(self.values) and not np.isnan(self.values[i, 0]) else -1
+
+    def __contains__(self, key: str) -> bool:
+        return self._row(key) >= 0
+
+    def __getitem__(self, key: str) -> tuple:
+        i = self._row(key)
+        if i < 0:
+            raise KeyError(key)
+        return tuple(float(v) for v in self.values[i])
+
+    def __len__(self) -> int:
+        return int(np.count_nonzero(~np.isnan(self.values[:, 0])))
+
+
 @lru_cache(maxsize=64)
-def _archive(team: Team, through_season: int) -> dict:
+def _archive(team: Team, through_season: int) -> HourlyTable:
     """Hourly Sep-Jan weather from ARCHIVE_START to the end of the season before
     `through_season` (ERA5 reanalysis). Serves both climatology and observed weather for
     past seasons. Read from disk only: `fetch_archive` (run in the background) downloads it.
     Raises FileNotFoundError until then."""
-    return json.loads(_archive_path(team.abbr, through_season).read_text(encoding="utf-8"))
+    return HourlyTable(json.loads(_archive_path(team.abbr, through_season).read_text(encoding="utf-8")))
 
 
 def has_archive(abbr: str, through_season: int) -> bool:
@@ -212,13 +255,12 @@ def game_weather(games: list[Game], season_year: int, now: datetime | None = Non
         ko = kickoff(g)
         hist = arch.get(g.home) or {}
         if g.id in near:
-            if historical:
-                rows = {**hist, **(obs.get(g.home) or {})}
-                kind = "observed"
+            if historical:                         # this season's observations win over the archive
+                sources, kind = (obs.get(g.home) or {}, hist), "observed"
             else:
-                rows = fc.get(g.home) or {}
-                kind = "forecast"
-            samples = [tuple(rows[k]) for k in _hour_keys(ko) if k in rows and None not in rows[k]]
+                sources, kind = (fc.get(g.home) or {},), "forecast"
+            samples = [v for k in _hour_keys(ko)
+                       if (v := _first_row(sources, k)) is not None and None not in v]
             if samples:
                 out[g.id] = _summarize(samples, kind)
                 continue
@@ -237,6 +279,13 @@ def kickoff(g: Game) -> datetime:
         local_day = (ko - timedelta(hours=5)).date()
         ko = datetime(local_day.year, local_day.month, local_day.day, 18, tzinfo=timezone.utc)
     return ko
+
+
+def _first_row(sources, key: str) -> tuple | None:
+    for rows in sources:
+        if key in rows:
+            return tuple(rows[key])
+    return None
 
 
 def _hour_keys(ko: datetime) -> list[str]:

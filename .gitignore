@@ -1,4 +1,22 @@
 .venv/
-data/
 __pycache__/
 .pytest_cache/
+
+# Data cache. Files that never change are committed so a fresh deploy (Render wipes the
+# disk on every restart) starts fast without re-downloading from ESPN and Open-Meteo.
+# The current season's scores, forecasts and observed weather are fetched at runtime.
+data/*
+!data/season_2020.json
+!data/season_2021.json
+!data/season_2022.json
+!data/season_2023.json
+!data/season_2024.json
+!data/season_2025.json
+!data/lines_*.json
+!data/pass_rates_2021.json
+!data/pass_rates_2022.json
+!data/pass_rates_2023.json
+!data/pass_rates_2024.json
+!data/pass_rates_2025.json
+!data/archive_*.json
+*.tmp

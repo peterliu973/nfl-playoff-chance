@@ -1,0 +1,106 @@
+{
+  "version": "1.0 (initial version)",
+  "measured_at": "2026-12-16T18:36:09+00:00",
+  "tool": "Claude Code (VS Code extension)",
+  "model": "Claude Opus 5.5 (claude-opus-5-5)",
+  "effort": "High",
+  "loc": {
+    "groups": [
+      {
+        "group": "Python: model & data (nfl_odds/)",
+        "files": 7,
+        "lines": 1367,
+        "nonblank": 1143
+      },
+      {
+        "group": "Python: web server (app.py)",
+        "files": 1,
+        "lines": 257,
+        "nonblank": 204
+      },
+      {
+        "group": "Python: tests (tests/)",
+        "files": 9,
+        "lines": 553,
+        "nonblank": 440
+      },
+      {
+        "group": "Python: tooling (tools/)",
+        "files": 2,
+        "lines": 134,
+        "nonblank": 120
+      },
+      {
+        "group": "JavaScript (static/app.js)",
+        "files": 1,
+        "lines": 974,
+        "nonblank": 905
+      },
+      {
+        "group": "HTML (static/index.html)",
+        "files": 1,
+        "lines": 553,
+        "nonblank": 513
+      },
+      {
+        "group": "CSS (static/style.css)",
+        "files": 1,
+        "lines": 430,
+        "nonblank": 415
+      },
+      {
+        "group": "Deployment (gunicorn.conf.py, render.yaml)",
+        "files": 2,
+        "lines": 36,
+        "nonblank": 32
+      }
+    ],
+    "files": 24,
+    "lines": 4304,
+    "nonblank": 3772,
+    "docs_lines": 87
+  },
+  "usage": {
+    "api_calls": 213,
+    "models": {
+      "claude-opus-5-5": 211,
+      "claude-haiku-5-5": 2
+    },
+    "tokens": {
+      "input_tokens": 454,
+      "cache_creation_input_tokens": 539652,
+      "cache_read_input_tokens": 37879811,
+      "output_tokens": 313304,
+      "input_total": 38419917,
+      "total": 38733221
+    },
+    "tool_calls": {
+      "Bash": 142,
+      "Read": 28,
+      "Write": 27,
+      "PowerShell": 15,
+      "Edit": 6,
+      "TaskStop": 6,
+      "ExitPlanMode": 5,
+      "AskUserQuestion": 4,
+      "ToolSearch": 3,
+      "WebFetch": 2,
+      "Skill": 2,
+      "Glob": 1,
+      "Agent": 1
+    },
+    "skills": {
+      "dataviz": 1,
+      "design:design-critique": 1
+    },
+    "subagents": {
+      "web-fetch": [
+        "Check ESPN API odds fields"
+      ]
+    },
+    "compactions": 1,
+    "session_start": "2026-12-16T17:08:57.616000+00:00",
+    "session_end": "2026-12-16T18:36:03.974000+00:00",
+    "minutes": 87
+  }
+}

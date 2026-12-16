@@ -323,3 +323,45 @@ def run(data: SeasonData, s: Settings) -> dict:
         "games": [{k: v for k, v in e.items()} for e in exp],
         "hindsight": hindsight,
     }
+
+
+# ---------------------------------------------------------------- week-by-week trajectories
+TRAJECTORY_SIMS = 2000
+
+
+def final_outcome(actual: list[espn.Game]) -> dict[str, dict] | None:
+    """What actually happened, per team, once every game is played (else None)."""
+    if not actual or not all(g.completed for g in actual):
+        return None
+    season = Season.from_games([(g.home, g.away, g.home_score - g.away_score) for g in actual],
+                               random.Random(0))
+    seeds = season.all_seeds()
+    out = {}
+    for t in ABBRS:
+        conf_seeds = seeds[TEAMS[t].conf]
+        k = conf_seeds.index(t) + 1 if t in conf_seeds else None
+        w, l, tie = season.wlt[t]
+        out[t] = {"playoff": float(k is not None), "division_win": float(k is not None and k <= 4),
+                  "bye": float(k == 1), "seed": k, "w": w, "l": l, "t": tie}
+    return out
+
+
+def trajectory_weeks(data: SeasonData) -> list[int]:
+    """Replay points for a season: the start of each week up to the live week (or the last week)."""
+    actual = data.actual_games or data.games
+    last = max(g.week for g in actual)
+    live = data.live_week
+    return list(range(1, (live if live is not None else last) + 1))
+
+
+def trajectory_point(view: SeasonData, week: int, s: Settings) -> dict:
+    """Odds for every team at the start of `week`, from a cheaper run than the main table."""
+    r = run(view, replace(s, forced={}, seed=week))
+    return {
+        "week": week,
+        "live": view.as_of_week is None,
+        "as_of": view.as_of,
+        "teams": {t["abbr"]: {"playoff": round(t["playoff"], 4), "division_win": round(t["division_win"], 4),
+                              "bye": round(t["bye"], 4), "w": t["w"], "l": t["l"], "t": t["t"]}
+                  for t in r["teams"]},
+    }

@@ -158,6 +158,7 @@
           <button role="tab" id="tab-tb" aria-controls="p-tb" aria-selected="false" tabindex="-1">Tiebreakers</button>
           <button role="tab" id="tab-replay" aria-controls="p-replay" aria-selected="false" tabindex="-1">Replay &amp; scoring</button>
           <button role="tab" id="tab-limits" aria-controls="p-limits" aria-selected="false" tabindex="-1">Limitations</button>
+          <button role="tab" id="tab-build" aria-controls="p-build" aria-selected="false" tabindex="-1">AI build</button>
         </nav>
         <div class="about-body" id="aboutBody">
 
@@ -196,6 +197,8 @@
               <tr><td>Back end</td><td>Python 3.13 · Flask · NumPy. No database: a file cache in <code>data/</code>.</td></tr>
               <tr><td>Front end</td><td>Vanilla JS + CSS, no build step.</td></tr>
               <tr><td><code>POST /api/simulate</code></td><td><code>{sims, use_weather_model, use_spreads, hfa_pts, noise_sd, forced: {game_id: "home"|"away"}, season, as_of_week}</code> → teams, games, meta, hindsight</td></tr>
+              <tr><td><code>GET /api/trajectory?season=Y&amp;…</code></td><td>Starts (or polls) a background job that replays the start of every week at
+                <span data-cfg="simulate.TRAJECTORY_SIMS">2000</span> sims → <code>{status, total, points: [{week, live, teams: {abbr: {playoff, division_win, bye, w, l, t}}}], final}</code></td></tr>
               <tr><td><code>GET /api/seasons</code></td><td>Replayable seasons, the current season and its live week</td></tr>
               <tr><td><code>GET /api/odds?sims=N</code></td><td>Same with default settings</td></tr>
               <tr><td><code>POST /api/refresh</code></td><td>Bypass cache TTLs and re-ingest</td></tr>
@@ -449,6 +452,16 @@ skill    = 1 − Brier / Brier_baseline</pre>
               metrics. The actual seeds are computed with the same tiebreaker engine as the simulation.</p>
             <p class="small">A single season is only 32 outcomes per metric, so the score is noisy. Comparing several replay weeks
               shows the expected pattern: the score improves as the season goes on.</p>
+
+            <h3>Week-by-week chart</h3>
+            <p>Click a team name to see its chances of making the playoffs, winning the division and getting the #1 seed at the
+              start of every week. Each point is a full replay (the same no-look-ahead view as above) at
+              <span data-cfg="simulate.TRAJECTORY_SIMS">2000</span> simulated seasons, run once per season and model setting in a
+              background thread on the server; the chart fills in as weeks finish (about 1 s per week once a season is cached).
+              Your picks are ignored so the line shows the model, not a what-if.</p>
+            <p>The spoiler switch applies here too: in a replay with <b>Show actual results</b> off, the chart stops at the replay
+              week. With it on, the whole season is shown plus a <b>Final</b> point at 100% or 0% (dotted, as it is an outcome,
+              not a forecast). Click any week to jump the main page to that replay.</p>
           </section>
 
           <section role="tabpanel" id="p-limits" aria-labelledby="tab-limits" hidden>
@@ -466,7 +479,70 @@ skill    = 1 − Brier / Brier_baseline</pre>
             </ul>
           </section>
 
+          <section role="tabpanel" id="p-build" aria-labelledby="tab-build" hidden>
+            <h3>How this app was built</h3>
+            <p>Version <b id="b-version">1.0</b> of this app was written end to end by an AI coding agent working in this folder, from an
+              empty directory to the running app, directed by a person through plain-language requests (the questions, design
+              choices and corrections) in a single session. No code was written by hand.</p>
+            <table class="kv">
+              <tr><td>Agent</td><td id="b-tool">Claude Code (VS Code extension)</td></tr>
+              <tr><td>Model</td><td><b id="b-model">Claude Opus 5.5 (claude-opus-5-5)</b>, reasoning effort <b id="b-effort">High</b></td></tr>
+              <tr><td>Helper model</td><td id="b-helper">–</td></tr>
+              <tr><td>Skills loaded</td><td><code>design:design-critique</code>: a structured UI/UX review that drove the visual redesign
+                (light theme, team colors, logos, the sticky games panel).<br><code>dataviz</code>: chart rules and a color-blindness
+                palette validator, used for the seed bars and the week-by-week chart.</td></tr>
+              <tr><td>Helper agents</td><td id="b-agents">–</td></tr>
+              <tr><td>Session</td><td id="b-session">–</td></tr>
+            </table>
+
+            <h3>Approximate token usage</h3>
+            <div class="stats" id="b-stats"></div>
+            <p class="small">Summed from the <code>usage</code> fields of every model response in the Claude Code session
+              transcript (main agent and helper agent). Input is dominated by <b>prompt-cache reads</b>: each step re-sends the
+              conversation so far, and the cached part is billed at a fraction of normal input. "New input" is the uncached
+              part plus cache writes. Numbers are as of <span id="b-measured">–</span>, a few minutes before the build ended.</p>
+
+            <h3>Lines of code</h3>
+            <table class="grid">
+              <thead><tr><th>Part</th><th>Files</th><th>Lines</th><th>Non-blank</th></tr></thead>
+              <tbody id="b-loc"></tbody>
+            </table>
+            <p class="small">Excludes the downloaded data cache, the virtual environment and the README
+              (<span id="b-docs">–</span> lines).</p>
+
+            <h3>Tool calls by the agent</h3>
+            <p id="b-tools" class="small">–</p>
+            <p class="small">Reproduce these numbers with <code>python tools/build_stats.py --transcripts &lt;Claude Code project
+              folder&gt;</code>, which writes the aggregates (no conversation text) to <code>build_info.json</code>.</p>
+          </section>
+
         </div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="teamDlg" class="about team-dlg" aria-labelledby="teamTitle">
+    <div class="about-shell">
+      <header class="about-head">
+        <div class="team-head">
+          <span id="teamLogo"></span>
+          <div>
+            <h2 id="teamTitle">Team</h2>
+            <p class="sub" id="teamSub"></p>
+          </div>
+        </div>
+        <button id="teamClose" class="btn ghost small" aria-label="Close">✕</button>
+      </header>
+      <div class="traj-body">
+        <div class="traj-bar">
+          <div class="traj-legend" id="trajLegend" aria-hidden="true"></div>
+          <label class="toggle small-switch"><input type="checkbox" role="switch" id="trajTable"><span class="track" aria-hidden="true"></span><span class="lbl">Show table</span></label>
+        </div>
+        <p class="traj-status" id="trajStatus" role="status"></p>
+        <div class="traj-chart" id="trajChart"></div>
+        <div class="traj-tip" id="trajTip" hidden></div>
+        <div class="traj-table" id="trajTableWrap" hidden></div>
+        <p class="traj-note" id="trajNote"></p>
       </div>
     </div>
   </dialog>

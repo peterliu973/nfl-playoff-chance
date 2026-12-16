@@ -1,0 +1,17 @@
+# Render Blueprint: New -> Blueprint -> pick this repo. Creates the Python web service.
+services:
+  - type: web
+    name: nfl-playoff-chance
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app -c gunicorn.conf.py
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.15
+      - key: PRELOAD_SEASONS
+        value: current      # past seasons load on demand from the committed data/ snapshot (512 MB plan)
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"          # the ridge solves are tiny; avoids per-thread BLAS buffers

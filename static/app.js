@@ -234,9 +234,10 @@ function rowHtml(t, cols) {
   }
   return `<tr class="${t.playoff < 0.001 ? "faded" : ""}">
     <td class="l teamcell" style="--team:${teamColor(t.abbr)}">
-      <div class="team" data-tt="${teamTip}">${logo(t.abbr)}
+      <button type="button" class="team-btn" data-team="${t.abbr}" data-tt="${teamTip}"
+        aria-label="${esc(t.name)}: show odds week by week">${logo(t.abbr)}
         <span class="tname"><b>${esc(t.short)}</b><small>${t.abbr} · ${esc(t.division.split(" ")[1])}</small></span>
-      </div>
+      </button>
     </td>
     <td>${rec}</td>
     <td>${t.avg_wins.toFixed(1)}</td>
@@ -516,6 +517,7 @@ async function openAbout() {
       state.config = await res.json();
     } catch { state.config = {}; }
     fillConfig();
+    fillBuild();
   }
   fillAboutLive();
   dlg.showModal();
@@ -530,6 +532,51 @@ function fillConfig() {
     if (v === undefined) return;
     el.textContent = typeof v === "number" && !Number.isInteger(v) ? +v.toFixed(4) : v;
   });
+}
+
+/** The "AI build" tab, from build_info.json (written by tools/build_stats.py). */
+function fillBuild() {
+  const b = state.config?.build;
+  if (!b) return;
+  const set = (id, v) => { const el = $(id); if (el && v != null) el.textContent = v; };
+  const big = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n);
+  set("b-version", b.version);
+  set("b-tool", b.tool);
+  set("b-model", b.model);
+  set("b-effort", b.effort);
+  const loc = b.loc;
+  if (loc) {
+    $("b-loc").innerHTML = loc.groups.map((g) =>
+      `<tr><td>${esc(g.group)}</td><td>${g.files}</td><td>${g.lines.toLocaleString()}</td><td>${g.nonblank.toLocaleString()}</td></tr>`).join("") +
+      `<tr><td><b>Total</b></td><td><b>${loc.files}</b></td><td><b>${loc.lines.toLocaleString()}</b></td><td><b>${loc.nonblank.toLocaleString()}</b></td></tr>`;
+    set("b-docs", loc.docs_lines);
+  }
+  const u = b.usage;
+  if (!u) return;
+  const t = u.tokens;
+  const newIn = t.input_tokens + t.cache_creation_input_tokens;
+  $("b-stats").innerHTML = [
+    [big(t.output_tokens), "output tokens (code, text, tool calls)"],
+    [big(t.input_total), "input tokens processed"],
+    [Math.round(t.cache_read_input_tokens / t.input_total * 100) + "%", "of input served from prompt cache"],
+    [big(newIn), "new input (uncached + cache writes)"],
+    [u.api_calls.toLocaleString(), "model calls"],
+    [loc ? loc.lines.toLocaleString() : "–", "lines of code"],
+  ].map(([v, l]) => `<div><b>${v}</b><span>${l}</span></div>`).join("");
+  const models = Object.entries(u.models);
+  const helper = models.filter(([m]) => !b.model.includes(m));
+  set("b-helper", helper.length
+    ? helper.map(([m, n]) => `${m} (${n} call${n > 1 ? "s" : ""}, inside the helper agent)`).join(", ") : "none");
+  const agents = Object.entries(u.subagents || {});
+  set("b-agents", agents.length
+    ? agents.map(([a, tasks]) => `${a} × ${tasks.length}: ${tasks.join("; ")}`).join(" · ") : "none");
+  const start = u.session_start ? new Date(u.session_start) : null;
+  set("b-session", start
+    ? `${start.toLocaleDateString([], { dateStyle: "medium" })} · about ${u.minutes} minutes from first prompt to this measurement · ` +
+      `${u.compactions} automatic context compaction${u.compactions === 1 ? "" : "s"}` : null);
+  set("b-measured", new Date(b.measured_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }));
+  set("b-tools", Object.entries(u.tool_calls).map(([k, n]) => `${k} ${n}`).join(" · ") +
+    ` (Bash/PowerShell ran tests, the server, API probes and headless-browser screenshots used to check each change)`);
 }
 
 /** Numbers about the current run, shown in the Overview tab. */
@@ -563,6 +610,244 @@ function selectAboutTab(btn) {
   });
   $("aboutBody").scrollTop = 0;
 }
+
+// ---------------------------------------------------------------- team odds week by week
+const SERIES = [
+  { key: "playoff", label: "Playoffs", color: "var(--s1)" },
+  { key: "division_win", label: "Division", color: "var(--s2)" },
+  { key: "bye", label: "#1 seed", color: "var(--s3)" },
+];
+const traj = { abbr: null, key: null, data: null, timer: null, idx: null, pts: [], geo: null };
+
+function trajQuery() {
+  const b = body(0);
+  return new URLSearchParams({
+    season: state.season ?? "", use_weather_model: b.use_weather_model ? 1 : 0,
+    use_spreads: b.use_spreads ? 1 : 0, hfa_pts: b.hfa_pts, noise_sd: b.noise_sd,
+  }).toString();
+}
+
+function openTeam(abbr) {
+  const t = state.teams[abbr];
+  if (!t) return;
+  tooltip.hidden = true;
+  traj.abbr = abbr;
+  traj.idx = null;
+  $("teamLogo").innerHTML = logo(abbr);
+  $("teamTitle").textContent = t.name;
+  $("teamSub").textContent = `${state.season} season · chances at the start of each week`;
+  $("trajLegend").innerHTML = SERIES.map((s) => `<span><i class="key" style="--c:${s.color}"></i>${s.label}</span>`).join("");
+  const q = trajQuery();
+  if (q !== traj.key) { traj.key = q; traj.data = null; }
+  drawTraj();
+  $("teamDlg").showModal();
+  pollTraj();
+}
+
+async function pollTraj() {
+  clearTimeout(traj.timer);
+  const key = traj.key;
+  try {
+    const res = await fetch("/api/trajectory?" + key);
+    if (!res.ok) throw new Error(`server error ${res.status}`);
+    const d = await res.json();
+    if (key !== traj.key) return;
+    traj.data = d;
+  } catch (err) {
+    $("trajStatus").classList.remove("busy");
+    $("trajStatus").textContent = `Could not load the weekly history: ${err.message}`;
+    return;
+  }
+  drawTraj();
+  if (traj.data.status === "running" && $("teamDlg").open) traj.timer = setTimeout(pollTraj, 1200);
+}
+
+/** Weeks the chart may show: in a replay without hindsight, nothing after the replay week. */
+function trajLimit() {
+  return state.asOf !== null && !state.hindsight ? state.asOf : Infinity;
+}
+
+function trajPoints() {
+  const d = traj.data;
+  if (!d) return [];
+  const limit = trajLimit();
+  const pts = d.points.filter((p) => p.week <= limit)
+    .map((p) => ({ week: p.week, live: p.live, label: String(p.week), ...p.teams[traj.abbr] }));
+  if (d.final && limit === Infinity) pts.push({ final: true, label: "Final", ...d.final[traj.abbr] });
+  return pts;
+}
+
+function trajSlots(pts) {
+  const d = traj.data, limit = trajLimit();
+  if (limit !== Infinity) return Math.max(limit, 1);
+  const si = state.seasons;
+  const complete = !(si && state.season === si.current && si.live_week);
+  return Math.max(pts.length, (d && d.total) ? d.total + (complete ? 1 : 0) : 18 + (complete ? 1 : 0));
+}
+
+function rec(p) { return `${p.w}-${p.l}${p.t ? "-" + p.t : ""}`; }
+function viewedWeek() {
+  return state.asOf !== null ? state.asOf : (state.seasons && state.seasons.live_week);
+}
+
+function drawTraj() {
+  const d = traj.data, st = $("trajStatus");
+  const pts = traj.pts = trajPoints();
+  st.classList.toggle("busy", !d || d.status === "running");
+  st.textContent = !d ? "Starting…"
+    : d.status === "running" ? `Replaying the season: week ${d.points.length} of ${d.total ?? "…"} done. The chart fills in as weeks finish.`
+    : d.status === "error" ? `Could not compute the weekly history: ${d.error}` : "";
+  const sims = d ? d.sims : 2000;
+  const hw = (1.96 * Math.sqrt(0.25 / sims) * 100).toFixed(1);
+  $("trajNote").innerHTML =
+    `Each point is a separate run of ${sims.toLocaleString()} simulated seasons, using only what was known at the start of that week ` +
+    `and the current model settings (picks are ignored), so expect about ±${hw} points of Monte Carlo error near 50%. ` +
+    (pts.some((p) => p.final) ? "<b>Final</b> is what actually happened (100% or 0%). " : "") +
+    (trajLimit() !== Infinity ? "Later weeks are hidden in this replay: turn on <b>Show actual results</b> to see the rest of the season. " : "") +
+    "Click a week to replay from it.";
+
+  const W = 760, H = 300, m = { l: 44, r: 118, t: 14, b: 34 };
+  const n = trajSlots(pts);
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const x = (i) => m.l + (n <= 1 ? iw / 2 : (i / (n - 1)) * iw);
+  const y = (v) => m.t + (1 - v) * ih;
+  traj.geo = { W, H, m, n, x };
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(state.teams[traj.abbr]?.name || "")} playoff, division and #1 seed chances by week">`;
+  svg += `<g class="grid">${[0, 0.25, 0.5, 0.75, 1].map((v) => `<line x1="${m.l}" x2="${W - m.r + 8}" y1="${y(v)}" y2="${y(v)}"/>`).join("")}</g>`;
+  svg += `<g class="axis">${[0, 0.25, 0.5, 0.75, 1].map((v) => `<text x="${m.l - 8}" y="${y(v) + 4}" text-anchor="end">${v * 100}%</text>`).join("")}`;
+  const every = n > 20 ? 2 : 1;
+  for (let i = 0; i < n; i++) {
+    const label = pts[i] ? pts[i].label : String(i + 1);
+    if (i % every && !(pts[i] && pts[i].final)) continue;
+    svg += `<text x="${x(i)}" y="${H - m.b + 18}" text-anchor="middle">${label}</text>`;
+  }
+  svg += `<text x="${m.l - 8}" y="${H - m.b + 18}" text-anchor="end">Week</text></g>`;
+
+  // reference: the week being viewed in the main table
+  const vw = viewedWeek();
+  const vi = pts.findIndex((p) => !p.final && p.week === vw);
+  if (vi >= 0) {
+    svg += `<g class="ref"><line x1="${x(vi)}" x2="${x(vi)}" y1="${m.t}" y2="${m.t + ih}"/>` +
+      `<text x="${vi === pts.length - 1 ? x(vi) - 5 : x(vi) + 5}" y="${m.t + 10}" text-anchor="${vi === pts.length - 1 ? "end" : "start"}">` +
+      `${state.asOf === null ? "Now" : "Viewing"}</text></g>`;
+  }
+
+  if (pts.length) {
+    const weekly = pts.filter((p) => !p.final);
+    const fi = pts.findIndex((p) => p.final);
+    svg += `<g class="series">`;
+    for (const s of SERIES) {
+      const dpath = weekly.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p[s.key]).toFixed(1)}`).join("");
+      svg += `<path d="${dpath}" style="stroke:${s.color}"/>`;
+      if (fi > 0) svg += `<path class="final" d="M${x(fi - 1)},${y(pts[fi - 1][s.key])}L${x(fi)},${y(pts[fi][s.key])}" style="stroke:${s.color}"/>`;
+      const last = pts.length - 1;
+      svg += `<circle cx="${x(last)}" cy="${y(pts[last][s.key])}" r="4" style="fill:${s.color}"/>`;
+    }
+    svg += `</g>`;
+    // direct labels at the line ends, nudged apart so they never overlap
+    const last = pts.length - 1;
+    const labels = SERIES.map((s) => ({ s, v: pts[last][s.key], yy: y(pts[last][s.key]) + 4 })).sort((a, b) => a.yy - b.yy);
+    for (let i = 1; i < labels.length; i++) labels[i].yy = Math.max(labels[i].yy, labels[i - 1].yy + 15);
+    const over = labels[labels.length - 1].yy - (m.t + ih + 4);
+    if (over > 0) labels.forEach((l) => { l.yy -= over; });
+    svg += `<g class="end">${labels.map((l) =>
+      `<text x="${x(last) + 10}" y="${l.yy}">${l.s.label} <tspan>${fmtPct(l.v)}</tspan></text>`).join("")}</g>`;
+    svg += `<g class="hover"></g>`;
+    svg += `<g>${pts.map((p, i) => {
+      const half = (n <= 1 ? iw : iw / (n - 1)) / 2;
+      return `<rect class="hit" data-i="${i}" x="${x(i) - half}" y="${m.t}" width="${half * 2}" height="${ih}"/>`;
+    }).join("")}</g>`;
+  }
+  svg += `</svg>`;
+  const chart = $("trajChart");
+  chart.innerHTML = svg;
+  chart.tabIndex = pts.length ? 0 : -1;
+  if (traj.idx !== null && traj.idx < pts.length) showTrajPoint(traj.idx); else hideTrajPoint();
+  if ($("trajTable").checked) drawTrajTable();
+}
+
+function showTrajPoint(i) {
+  const pts = traj.pts, p = pts[i], g = traj.geo;
+  if (!p || !g) return;
+  traj.idx = i;
+  const { m, H, x } = g, ih = H - m.t - m.b;
+  const y = (v) => m.t + (1 - v) * ih;
+  $("trajChart").querySelector(".hover").innerHTML =
+    `<line class="cross" x1="${x(i)}" x2="${x(i)}" y1="${m.t}" y2="${m.t + ih}"/>` +
+    SERIES.map((s) => `<circle cx="${x(i)}" cy="${y(p[s.key])}" r="4.5" style="fill:${s.color};stroke:var(--surface);stroke-width:2"/>`).join("");
+  const title = p.final ? `Final · ${rec(p)}${p.seed ? ` · #${p.seed} seed` : " · missed"}`
+    : `${p.live ? "Now · " : ""}Start of week ${p.week} · ${rec(p)}`;
+  const hint = p.final ? "" : `<div class="hint">${p.live ? "Click to return to live" : "Click to replay from this week"}</div>`;
+  const tipEl = $("trajTip");
+  tipEl.innerHTML = `<div class="tt-title">${title}</div><table>${SERIES.map((s) =>
+    `<tr><td><i class="key" style="--c:${s.color}"></i> ${s.label}</td><td>${fmtPct(p[s.key])}</td></tr>`).join("")}</table>${hint}`;
+  tipEl.hidden = false;
+  const svgEl = $("trajChart").querySelector("svg");
+  const box = svgEl.getBoundingClientRect(), host = tipEl.offsetParent.getBoundingClientRect();
+  const scale = box.width / g.W;
+  let left = box.left - host.left + x(i) * scale + 14;
+  if (left + tipEl.offsetWidth > host.width - 8) left = box.left - host.left + x(i) * scale - tipEl.offsetWidth - 14;
+  tipEl.style.left = Math.max(8, left) + "px";
+  tipEl.style.top = (box.top - host.top + tipEl.offsetParent.scrollTop + m.t * scale + 6) + "px";
+}
+
+function hideTrajPoint() {
+  traj.idx = null;
+  $("trajTip").hidden = true;
+  const h = $("trajChart").querySelector(".hover");
+  if (h) h.innerHTML = "";
+}
+
+function activateTrajPoint(i) {
+  const p = traj.pts[i];
+  if (!p || p.final) return;
+  $("teamDlg").close();
+  setScenario(state.season, p.live ? null : p.week);
+}
+
+function drawTrajTable() {
+  const vw = viewedWeek();
+  $("trajTableWrap").innerHTML = `<table><thead><tr><th scope="col">Week</th><th scope="col">Record</th>` +
+    SERIES.map((s) => `<th scope="col">${s.label}</th>`).join("") + `</tr></thead><tbody>` +
+    traj.pts.map((p) => `<tr class="${!p.final && p.week === vw ? "cur" : ""}"><td>${p.final ? `Final${p.seed ? ` (#${p.seed} seed)` : ""}` : `Week ${p.week}${p.live ? " (now)" : ""}`}</td>` +
+      `<td>${rec(p)}</td>${SERIES.map((s) => `<td>${fmtPct(p[s.key])}</td>`).join("")}</tr>`).join("") +
+    `</tbody></table>`;
+}
+
+$("tables").addEventListener("click", (e) => {
+  const b = e.target.closest(".team-btn");
+  if (b) openTeam(b.dataset.team);
+});
+$("trajChart").addEventListener("mousemove", (e) => {
+  const r = e.target.closest(".hit");
+  if (r) showTrajPoint(+r.dataset.i);
+});
+$("trajChart").addEventListener("mouseleave", hideTrajPoint);
+$("trajChart").addEventListener("click", (e) => {
+  const r = e.target.closest(".hit");
+  if (r) activateTrajPoint(+r.dataset.i);
+});
+$("trajChart").addEventListener("keydown", (e) => {
+  const n = traj.pts.length;
+  if (!n) return;
+  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+    e.preventDefault();
+    const cur = traj.idx ?? (e.key === "ArrowRight" ? -1 : n);
+    showTrajPoint(Math.min(n - 1, Math.max(0, cur + (e.key === "ArrowRight" ? 1 : -1))));
+  } else if (e.key === "Enter" && traj.idx !== null) activateTrajPoint(traj.idx);
+});
+$("trajChart").addEventListener("blur", hideTrajPoint);
+$("trajTable").addEventListener("change", () => {
+  $("trajTableWrap").hidden = !$("trajTable").checked;
+  if ($("trajTable").checked) drawTrajTable();
+});
+$("teamClose").addEventListener("click", () => $("teamDlg").close());
+$("teamDlg").addEventListener("click", (e) => { if (e.target === $("teamDlg")) $("teamDlg").close(); });
+$("teamDlg").addEventListener("close", () => {
+  clearTimeout(traj.timer);
+  hideTrajPoint();
+  if (location.hash.startsWith("#team")) history.replaceState(null, "", location.pathname + location.search);
+});
 
 // ---------------------------------------------------------------- tooltip
 const tooltip = $("tooltip");
@@ -675,6 +960,8 @@ darkMQ.addEventListener("change", () => { if (state.result) render(); });
 
 /** Deep link: #about or #about/<tab> (overview, data, models, sim, noise, weather, hfa, tb, limits). */
 async function openFromHash() {
+  const team = location.hash.match(/^#team\/(\w+)/);
+  if (team && state.teams[team[1].toUpperCase()]) { openTeam(team[1].toUpperCase()); return; }
   const m = location.hash.match(/^#about(?:\/(\w+))?/);
   if (!m) return;
   await openAbout();

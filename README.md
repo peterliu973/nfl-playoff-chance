@@ -8,7 +8,7 @@ tiebreaker rules, and lets you lock in game results to see "what if" odds.
 
 ```
 python -m venv .venv
-.venv/Scripts/python -m pip install -r requirements.txt     # macOS/Linux: .venv/bin/python
+.venv/Scripts/python -m pip install -r requirements-dev.txt     # macOS/Linux: .venv/bin/python
 .venv/Scripts/python app.py
 ```
 
@@ -45,3 +45,43 @@ and base-rate baselines). Add `&hindsight=1` to a link to open with it on.
 On first start the server downloads about ten seasons of hourly stadium weather from Open-Meteo in the background.
 The API rate-limits this, so it takes a few minutes; weather shows as "loading" until it is done. It then preloads
 every season since 2021 (results plus about 270 per-game line requests each). Everything is cached in `data/`.
+
+## A team's odds week by week
+
+Click a team name to open a chart of its chances (playoffs, division, #1 seed) at the start of every week of
+the selected season. Each point is a full no-look-ahead replay at 2,000 simulated seasons, computed once per
+season and model setting in a background thread (`GET /api/trajectory`); the chart fills in as weeks finish.
+The spoiler switch applies: in a replay with actual results hidden, the chart stops at the replay week.
+Hover or use the arrow keys for values, click a week to jump to that replay, or turn on **Show table**.
+Link straight to a team with `#team/<abbr>`, e.g. http://localhost:5000/?season=2025&week=10#team/CAR.
+
+## How it was built
+
+Version 1.0 was built by Claude Code (Claude Opus 5.5, high reasoning effort) from an empty folder in one
+session. The **AI build** tab of How it works shows the model, approximate token usage, tool calls and lines
+of code, read from `build_info.json`. Regenerate it with
+`python tools/build_stats.py --transcripts <Claude Code project folder>` (aggregates only, no conversation text).
+
+## Deploy to Render
+
+The app is a Python web service (Flask behind gunicorn), not a static site: the page calls `/api/*`.
+
+1. Push this repo to GitHub.
+2. In Render: **New → Blueprint**, pick the repo. `render.yaml` creates the web service
+   (`pip install -r requirements.txt`, then `gunicorn app:app -c gunicorn.conf.py`, health check `/healthz`).
+   Or **New → Web Service** and enter those two commands by hand. A *Static Site* will not work.
+3. Wait for the deploy to show **Live**. The first request after a deploy or wake-up takes 30–60 s while the
+   current season loads from ESPN.
+
+Notes:
+- **One gunicorn worker** (with 8 threads) on purpose: season caches, replay views and the week-by-week jobs
+  live in process memory.
+- **Committed data snapshot.** Render wipes the disk on every restart, so the files that never change (past
+  seasons, betting lines, pass rates, ten years of stadium weather) are committed under `data/`; see `.gitignore`.
+  Only the current season's scores, forecasts and observed weather are fetched at runtime.
+- **Memory.** About 110 MB resident after a live run, a replay and three week-by-week jobs, so it fits the 512 MB
+  plans. `PRELOAD_SEASONS=current` loads past seasons on demand; `MAX_VIEWS` caps cached replay views (default 40).
+- **Free plan** instances sleep after 15 minutes without traffic and take about a minute to wake.
+- Next season: the weather archives are named for the season they serve (`archive_*_2026.json`). When ESPN's
+  current season becomes 2027, run the app locally once so it downloads `archive_*_2027.json`, then commit them
+  (and add `season_2026.json` / `pass_rates_2026.json` to the committed list in `.gitignore`).

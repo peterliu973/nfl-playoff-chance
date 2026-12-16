@@ -110,3 +110,51 @@ def test_ridge_prior_weight():
     cur = make_season(completed_weeks=12).games
     assert ratings.offdef_ratings(cur, 1.7, prev_games=prev, prior_weight=0.0).off == \
         ratings.offdef_ratings(cur, 1.7).off
+
+
+# ---------------------------------------------------------------- week-by-week trajectories
+def test_trajectory_weeks_full_and_partial():
+    assert S.trajectory_weeks(full_season()) == list(range(1, 18))
+    partial = make_season(weeks=17, completed_weeks=10)
+    assert S.trajectory_weeks(partial) == list(range(1, 12))     # up to and including the live week
+
+
+def test_final_outcome_counts():
+    out = S.final_outcome(full_season().games)
+    for conf in ("AFC", "NFC"):
+        ts = [o for t, o in out.items() if TEAMS[t].conf == conf]
+        assert sum(o["playoff"] for o in ts) == 7
+        assert sum(o["division_win"] for o in ts) == 4
+        assert sum(o["bye"] for o in ts) == 1
+        assert sorted(o["seed"] for o in ts if o["seed"]) == list(range(1, 8))
+    assert S.final_outcome(make_season(weeks=17, completed_weeks=10).games) is None
+
+
+def test_trajectory_point_ignores_picks(no_weather):
+    data = full_season()
+    view = S.make_view(data, 9)
+    forced = {g.id: "home" for g in view.games if not g.completed}
+    s = S.Settings(sims=300, forced=forced)
+    p = S.trajectory_point(view, 9, s)
+    assert p["week"] == 9 and not p["live"] and len(p["teams"]) == 32
+    for conf in ("AFC", "NFC"):
+        total = sum(v["playoff"] for t, v in p["teams"].items() if TEAMS[t].conf == conf)
+        assert total == pytest.approx(7, abs=0.01)
+    # picks are ignored: some team must still be uncertain
+    assert any(0.05 < v["playoff"] < 0.95 for v in p["teams"].values())
+    assert p["teams"][ABBRS[0]]["w"] + p["teams"][ABBRS[0]]["l"] + p["teams"][ABBRS[0]]["t"] == 8
+
+
+# ---------------------------------------------------------------- web app plumbing
+def test_healthz_and_view_lru(monkeypatch, no_weather):
+    import app as web
+    assert web.app.test_client().get("/healthz").data == b"ok"
+    data = full_season()
+    monkeypatch.setattr(web, "get_season", lambda year=None, refresh=False: data)
+    monkeypatch.setattr(web, "MAX_VIEWS", 3)
+    monkeypatch.setattr(web, "_views", type(web._views)())
+    for w in (2, 3, 4, 5):
+        web.get_data(data.year, w)
+    assert list(web._views) == [(data.year, 3), (data.year, 4), (data.year, 5)]
+    v3 = web.get_data(data.year, 3)                    # a hit moves to the end, same object
+    assert v3 is web._views[(data.year, 3)] and list(web._views)[-1] == (data.year, 3)

@@ -1,11 +1,16 @@
 """Web app: NFL playoff odds simulator.
 
 Run:  .venv/Scripts/python app.py   then open http://localhost:5000
+Production (Render): gunicorn app:app -c gunicorn.conf.py   (one worker: caches and jobs are in-process)
 """
 
 from __future__ import annotations
 
+import json
+import os
 import threading
+from collections import OrderedDict
+from pathlib import Path
 
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
@@ -17,7 +22,9 @@ app = Flask(__name__, static_folder="static", static_url_path="/static")
 _data_lock = threading.Lock()
 _current: int | None = None
 _seasons: dict[int, simulate.SeasonData] = {}                  # real season, by year
-_views: dict[tuple[int, int], simulate.SeasonData] = {}        # replay views, by (year, week)
+_views: OrderedDict[tuple[int, int], simulate.SeasonData] = OrderedDict()   # replay views, LRU by (year, week)
+MAX_VIEWS = int(os.environ.get("MAX_VIEWS", "40"))              # ~2 seasons of weekly views
+PRELOAD_SEASONS = os.environ.get("PRELOAD_SEASONS", "all")      # "all" seasons at startup, or only the "current" one
 
 
 def current_season() -> int:
@@ -58,7 +65,8 @@ def _background_prefetch() -> None:
             if cur in _seasons:
                 d = _seasons[cur]
                 d.weather = weather.game_weather(d.games, cur, current_season=cur)
-    for year in reversed(espn.available_seasons(cur)):
+    years = list(reversed(espn.available_seasons(cur))) if PRELOAD_SEASONS == "all" else []
+    for year in years:
         try:
             get_season(year)
         except Exception as exc:                      # keep going; the season loads on demand later
@@ -75,9 +83,15 @@ def get_data(year: int | None = None, as_of_week: int | None = None) -> simulate
         return data                                    # nothing hidden yet: same as live
     key = (data.year, as_of_week)
     with _data_lock:
-        if key not in _views:
-            _views[key] = simulate.make_view(data, as_of_week)
-        return _views[key]
+        if key in _views:
+            _views.move_to_end(key)
+            return _views[key]
+    view = simulate.make_view(data, as_of_week)                 # ~1 s: outside the lock
+    with _data_lock:
+        _views[key] = view
+        while len(_views) > MAX_VIEWS:
+            _views.popitem(last=False)
+    return view
 
 
 def _clamp(v, lo, hi, default):
@@ -126,6 +140,45 @@ def simulate_route():
     return jsonify(simulate.run(get_data(s.season, s.as_of_week), s))
 
 
+# ---------------------------------------------------------------- week-by-week trajectories
+_traj: dict[tuple, dict] = {}            # (season, model settings) -> job state, polled by the client
+
+
+def _traj_job(job: dict, s: simulate.Settings) -> None:
+    """Replay the start of every week of a season and record each team's odds."""
+    try:
+        data = get_season(job["season"])
+        weeks = simulate.trajectory_weeks(data)
+        job["total"] = len(weeks)
+        for w in weeks:
+            job["points"].append(simulate.trajectory_point(get_data(job["season"], w), w, s))
+        job["final"] = simulate.final_outcome(data.actual_games or data.games)
+        job["status"] = "done"
+    except Exception as exc:                             # surface to the client instead of hanging
+        job["status"] = "error"
+        job["error"] = str(exc)
+
+
+@app.get("/api/trajectory")
+def trajectory():
+    args = request.args
+    body = {"season": args.get("season"), "use_weather_model": args.get("use_weather_model", "1") == "1",
+            "use_spreads": args.get("use_spreads", "1") == "1", "hfa_pts": args.get("hfa_pts"),
+            "noise_sd": args.get("noise_sd")}
+    s = _settings(body)
+    season = s.season or current_season()
+    s = simulate.Settings(sims=simulate.TRAJECTORY_SIMS, use_weather_model=s.use_weather_model,
+                          use_spreads=s.use_spreads, hfa_pts=s.hfa_pts, noise_sd=s.noise_sd)
+    key = (season, s.use_weather_model, s.use_spreads, round(s.hfa_pts, 2), round(s.noise_sd, 2))
+    with _data_lock:
+        job = _traj.get(key)
+        if job is None or job["status"] == "error":
+            job = _traj[key] = {"status": "running", "total": None, "points": [], "final": None,
+                                "season": season, "sims": s.sims}
+            threading.Thread(target=_traj_job, args=(job, s), daemon=True).start()
+        return jsonify({**job, "points": list(job["points"])})
+
+
 @app.get("/api/seasons")
 def seasons():
     cur = current_season()
@@ -149,7 +202,17 @@ def config():
         "weather": _constants(weather),
         "espn": {"CACHE_TTL_MIN": espn.CACHE_TTL // 60, "REGULAR_SEASON_WEEKS": espn.REGULAR_SEASON_WEEKS,
                  "FIRST_SEASON": espn.FIRST_SEASON},
+        "build": _build_info(),
     })
+
+
+def _build_info() -> dict | None:
+    """How this version was built (written by tools/build_stats.py), for the About dialog."""
+    f = Path(__file__).with_name("build_info.json")
+    try:
+        return json.loads(f.read_text())
+    except (OSError, ValueError):
+        return None
 
 
 @app.get("/logo/<abbr>.png")
@@ -164,9 +227,31 @@ def logo(abbr: str):
 @app.post("/api/refresh")
 def refresh():
     d = get_season(refresh=True)
+    with _data_lock:
+        for k in [k for k in _traj if k[0] == d.year]:
+            del _traj[k]
     return jsonify({"data_loaded": d.loaded_at, "season": d.year})
 
 
+_bg_started = False
+
+
+def start_background() -> None:
+    """Start the prefetch thread once per process (gunicorn calls this from post_worker_init)."""
+    global _bg_started
+    with _data_lock:
+        if _bg_started:
+            return
+        _bg_started = True
+    threading.Thread(target=_background_prefetch, daemon=True, name="prefetch").start()
+
+
+@app.get("/healthz")
+def healthz():
+    return "ok"                      # liveness only: must not touch ESPN or the caches
+
+
 if __name__ == "__main__":
-    threading.Thread(target=_background_prefetch, daemon=True).start()
-    app.run(host="127.0.0.1", port=5000, debug=False, threaded=True)
+    start_background()
+    port = os.environ.get("PORT")
+    app.run(host="0.0.0.0" if port else "127.0.0.1", port=int(port or 5000), debug=False, threaded=True)
