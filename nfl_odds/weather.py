@@ -14,6 +14,7 @@ import json
 import logging
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -75,9 +76,12 @@ def _load(name: str, ttl: float | None, refresh: bool, fetch):
 FORECAST_TTL = 3 * 3600
 FORECAST_RETRY_WAITS = (2, 6, 15)       # seconds between attempts within one request
 FORECAST_MAX_WAIT = 30                  # cap on a server-sent Retry-After
+NWS_POINTS_URL = "https://api.weather.gov/points/{lat:.4f},{lon:.4f}"
 
 _status_lock = threading.Lock()
-forecast_status: dict = {"ok": None, "error": None, "checked_at": None, "missing": [], "attempts": 0}
+forecast_status: dict = {"ok": None, "error": None, "checked_at": None, "missing": [], "attempts": 0,
+                         "sources": {}, "open_meteo_blocked_until": None}
+_om_blocked_until: datetime | None = None     # Open-Meteo told us to stop (daily/hourly quota)
 
 
 class ForecastError(Exception):
@@ -91,9 +95,22 @@ def _reason(r: requests.Response) -> str:
         return r.text[:200]
 
 
+def _quota_block(reason: str) -> datetime | None:
+    """When a 429 is about a daily or hourly quota, retrying sooner is pointless."""
+    now = datetime.now(timezone.utc)
+    low = reason.lower()
+    if "daily" in low:
+        return (now + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+    if "hourly" in low:
+        return now + timedelta(hours=1)
+    return None
+
+
 def _fetch_forecasts(teams: list[Team]) -> dict[str, dict]:
     """All stadiums in one Open-Meteo call (it accepts comma-separated coordinates and
-    answers with a list), retried on rate limits (429), server errors and network errors."""
+    answers with a list), retried on rate limits (429), server errors and network errors.
+    A daily or hourly quota error stops the retries and blocks Open-Meteo until it resets."""
+    global _om_blocked_until
     params = {**_params(teams[0]), "forecast_days": 16,
               "latitude": ",".join(str(t.lat) for t in teams),
               "longitude": ",".join(str(t.lon) for t in teams)}
@@ -112,6 +129,12 @@ def _fetch_forecasts(teams: list[Team]) -> dict[str, dict]:
                     forecast_status["attempts"] = attempt
                 return {t.abbr: _hourly_rows(d) for t, d in zip(teams, data)}
             last = f"HTTP {r.status_code}: {_reason(r)}"
+            if r.status_code == 429 and (until := _quota_block(_reason(r))):
+                _om_blocked_until = until
+                with _status_lock:
+                    forecast_status["open_meteo_blocked_until"] = until.isoformat(timespec="seconds")
+                log.warning("Open-Meteo quota exceeded (%s); not asking again until %s", last, until)
+                raise ForecastError(last)
             if r.status_code != 429 and r.status_code < 500:
                 raise ForecastError(last)                       # a bad request will not improve
             retry_after = r.headers.get("Retry-After")
@@ -130,39 +153,153 @@ def _fetch_forecasts(teams: list[Team]) -> dict[str, dict]:
     raise ForecastError(last)
 
 
-def forecasts(abbrs, refresh: bool = False) -> dict[str, dict]:
-    """Hourly forecast rows per home team. Fresh files (< FORECAST_TTL) come from disk; the
-    rest are fetched together. If the fetch fails, an older forecast on disk is used when
-    there is one; teams with none are left out (the caller falls back to typical weather)."""
+# --- US National Weather Service (backup) ----------------------------------------------
+
+def _iso_hours(duration: str) -> int:
+    """Hours in an ISO-8601 duration such as PT1H, PT6H, P1D or P1DT6H."""
+    days = hours = 0
+    date_part, _, time_part = duration.lstrip("P").partition("T")
+    if date_part.endswith("D"):
+        days = int(date_part[:-1] or 0)
+    if "H" in time_part:
+        hours = int(time_part.split("H")[0] or 0)
+    return max(1, days * 24 + hours)
+
+
+def _nws_series(prop: dict, per_hour: bool) -> dict[str, float]:
+    """Expand an NWS gridpoint series ("start/duration" periods) into hourly UTC keys.
+    Amounts (per_hour=True) are spread evenly over the period's hours."""
+    uom = prop.get("uom", "")
+    out = {}
+    for v in prop.get("values", []):
+        if v.get("value") is None:
+            continue
+        start_s, _, dur = v["validTime"].partition("/")
+        start = datetime.fromisoformat(start_s).astimezone(timezone.utc)
+        n = _iso_hours(dur)
+        val = float(v["value"])
+        if uom.endswith("degC"):
+            val = val * 9 / 5 + 32
+        elif uom.endswith("km_h-1"):
+            val = val / 1.609344
+        elif uom.endswith("m_s-1"):
+            val = val * 2.236936
+        if per_hour:
+            val = val / n
+        for h in range(n):
+            out[(start + timedelta(hours=h)).strftime("%Y-%m-%dT%H:00")] = val
+    return out
+
+
+def _nws_grid_url(team: Team) -> str:
+    """The stadium's NWS forecast grid URL; it never changes, so it is cached for good."""
+    path = DATA_DIR / "nws_points.json"
+    cache = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if team.abbr not in cache:
+        pt = get_json(NWS_POINTS_URL.format(lat=team.lat, lon=team.lon), timeout=30)
+        cache[team.abbr] = pt["properties"]["forecastGridData"]
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(cache, indent=1), encoding="utf-8")
+    return cache[team.abbr]
+
+
+def _nws_rows(team: Team) -> dict[str, list]:
+    """About 7 days of hourly [temp_f, wind_mph, precip_mm_h, snow_cm_h], like Open-Meteo's rows."""
+    g = get_json(_nws_grid_url(team), timeout=30)["properties"]
+    temp = _nws_series(g["temperature"], per_hour=False)
+    wind = _nws_series(g["windSpeed"], per_hour=False)
+    rain = _nws_series(g.get("quantitativePrecipitation", {}), per_hour=True)       # mm
+    snow = _nws_series(g.get("snowfallAmount", {}), per_hour=True)                  # mm
+    return {k: [round(temp[k], 1), round(wind[k], 1), round(rain.get(k, 0.0), 2), round(snow.get(k, 0.0) / 10, 3)]
+            for k in sorted(temp) if k in wind}
+
+
+def _fetch_nws(teams: list[Team]) -> tuple[dict[str, dict], dict[str, str]]:
+    rows, errors = {}, {}
+    def one(t):
+        try:
+            return t.abbr, _nws_rows(t), None
+        except (requests.RequestException, KeyError, ValueError) as exc:
+            return t.abbr, None, f"{type(exc).__name__}: {exc}"
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for abbr, r, err in pool.map(one, teams):
+            if r:
+                rows[abbr] = r
+            else:
+                errors[abbr] = err or "no data"
+    return rows, errors
+
+
+# --- Forecast cache --------------------------------------------------------------------
+
+def _read_forecast(abbr: str) -> tuple[dict, str] | None:
+    path = DATA_DIR / f"forecast_{abbr}.json"
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if "rows" in data and "source" in data:
+        return data["rows"], data["source"]
+    return data, "Open-Meteo"                                   # older files: rows only
+
+
+def forecasts(abbrs, refresh: bool = False, sources: dict | None = None) -> dict[str, dict]:
+    """Hourly forecast rows per home team (`sources`, if given, receives each team's provider).
+
+    Fresh files (< FORECAST_TTL) come from disk. The rest come from Open-Meteo in one call
+    (16 days), unless it is failing or over quota, in which case the US National Weather
+    Service fills in (about 7 days). If both fail, an older forecast on disk is used;
+    teams with none are left out and the caller falls back to typical weather."""
+    sources = {} if sources is None else sources
     out, stale = {}, []
     for a in sorted(set(abbrs)):
         path = DATA_DIR / f"forecast_{a}.json"
         if path.exists() and not refresh and time.time() - path.stat().st_mtime < FORECAST_TTL:
-            out[a] = json.loads(path.read_text(encoding="utf-8"))
+            out[a], sources[a] = _read_forecast(a)
         else:
             stale.append(a)
     if not stale:
         return out
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    try:
-        fresh = _fetch_forecasts([TEAMS[a] for a in stale])
-    except ForecastError as exc:
-        log.error("weather forecast unavailable for %s: %s", ",".join(stale), exc)
-        for a in stale:                                      # an older forecast beats none
-            path = DATA_DIR / f"forecast_{a}.json"
-            if path.exists():
-                out[a] = json.loads(path.read_text(encoding="utf-8"))
-        with _status_lock:
-            forecast_status.update(ok=False, error=str(exc), checked_at=now,
-                                   missing=[a for a in stale if a not in out])
-        return out
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat(timespec="seconds")
+    fresh: dict[str, dict] = {}
+    got_from: dict[str, str] = {}
+    errors = []
+    if _om_blocked_until and now_dt < _om_blocked_until:
+        errors.append(f"Open-Meteo: over quota until {_om_blocked_until.isoformat(timespec='minutes')}")
+    else:
+        try:
+            fresh = _fetch_forecasts([TEAMS[a] for a in stale])
+            got_from = dict.fromkeys(fresh, "Open-Meteo")
+        except ForecastError as exc:
+            errors.append(f"Open-Meteo: {exc}")
+    left = [a for a in stale if a not in fresh]
+    if left:
+        nws, nws_err = _fetch_nws([TEAMS[a] for a in left])
+        fresh.update(nws)
+        got_from.update(dict.fromkeys(nws, "NWS"))
+        if nws_err:
+            errors.append("NWS: " + "; ".join(f"{a} {e}" for a, e in sorted(nws_err.items())))
+        if nws:
+            log.info("weather forecast from the National Weather Service for %s", ",".join(sorted(nws)))
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     for a, rows in fresh.items():
-        (DATA_DIR / f"forecast_{a}.json").write_text(json.dumps(rows), encoding="utf-8")
-        out[a] = rows
+        (DATA_DIR / f"forecast_{a}.json").write_text(
+            json.dumps({"source": got_from[a], "fetched_at": now, "rows": rows}), encoding="utf-8")
+        out[a], sources[a] = rows, got_from[a]
+    for a in stale:                                              # an older forecast beats none
+        if a not in out and (old := _read_forecast(a)):
+            out[a], sources[a] = old
+    missing = [a for a in stale if a not in out]
     with _status_lock:
-        forecast_status.update(ok=True, error=None, checked_at=now, missing=[])
-    log.info("weather forecast fetched for %d stadiums", len(fresh))
+        forecast_status.update(ok=not missing and not [a for a in stale if a not in fresh],
+                               error="; ".join(errors) or None, checked_at=now, missing=missing,
+                               sources={**forecast_status["sources"], **{a: sources[a] for a in out}},
+                               open_meteo_blocked_until=(_om_blocked_until.isoformat(timespec="seconds")
+                                                         if _om_blocked_until and now_dt < _om_blocked_until else None))
+    if errors:
+        log.warning("weather forecast problems: %s", "; ".join(errors))
+    log.info("weather forecast fetched for %d of %d stadiums (%s)", len(fresh), len(stale),
+             ", ".join(f"{n} {src}" for src, n in sorted(Counter(got_from.values()).items())) or "none")
     return out
 
 
@@ -334,7 +471,8 @@ def game_weather(games: list[Game], season_year: int, now: datetime | None = Non
             return abbr, None
 
     need_fc = {g.home for g in todo if g.id in near} if not historical else set()
-    fc = forecasts(need_fc, refresh) if need_fc else {}
+    fc_source: dict[str, str] = {}
+    fc = forecasts(need_fc, refresh, fc_source) if need_fc else {}
     with ThreadPoolExecutor(max_workers=4) as pool:
         arch = dict(pool.map(lambda a: safe(lambda t: _archive(t, current_season), a), homes))
         obs = {}
@@ -356,12 +494,14 @@ def game_weather(games: list[Game], season_year: int, now: datetime | None = Non
                        if (v := _first_row(sources, k)) is not None and None not in v]
             if samples:
                 out[g.id] = _summarize(samples, kind)
+                if kind == "forecast":
+                    out[g.id]["source"] = fc_source.get(g.home)
                 continue
         samples = _climate_samples(hist, ko)
         if samples:
             out[g.id] = _summarize(samples, "climate")
-            if g.id in near and not historical:
-                out[g.id]["forecast_failed"] = True     # in forecast range, but the forecast is unavailable
+            if g.id in near and not historical and g.home not in fc:
+                out[g.id]["forecast_failed"] = True     # in forecast range, but no provider answered
         else:
             out[g.id] = {"kind": "unknown", "pending": not has_archive(g.home, current_season)}
     return out

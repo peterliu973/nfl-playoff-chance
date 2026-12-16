@@ -48,12 +48,28 @@ every season since 2021 (results plus about 270 per-game line requests each). Ev
 
 ## A team's odds week by week
 
-Click a team name to open a chart of its chances (playoffs, division, #1 seed) at the start of every week of
+Pick a team (click its name in a table, or use the **Show** filter), then **Odds by week** on its card, to open a
+chart of its chances (playoffs, division, #1 seed) at the start of every week of
 the selected season. Each point is a full no-look-ahead replay at 2,000 simulated seasons, computed once per
 season and model setting in a background thread (`GET /api/trajectory`); the chart fills in as weeks finish.
 The spoiler switch applies: in a replay with actual results hidden, the chart stops at the replay week.
 Hover or use the arrow keys for values, click a week to jump to that replay, or turn on **Show table**.
 Link straight to a team with `#team/<abbr>`, e.g. http://localhost:5000/?season=2025&week=10#team/CAR.
+
+The dialog's own filter switches to the whole league: a heatmap with every team (grouped by division) by week,
+switchable between playoffs, division and #1 seed. `#league` links straight to the league view.
+
+## Focusing on one team
+
+Click a team's name in any table, or use the **Show** filter in the top bar, to focus the whole page on one team (link:
+`/?team=BUF`, which also works with `season` and `week`). With a team selected the page shows:
+
+- a summary card: playoff, division and #1-seed odds, projected final record, the chance of finishing at each seed, and the
+  team's ratings (in a replay with actual results on, its real final seed);
+- its division table, then its conference table with the team highlighted (the other conference is hidden);
+- **What if…** listing only that team's remaining games. Picks made for other games are kept and still count.
+
+**Whole league** on the card, or the filter, returns to the full page.
 
 ## How it was built
 
@@ -85,8 +101,10 @@ Notes:
 - **Speed.** Render's small instances get a fraction of a CPU: 10,000 simulated seasons took about 19 s there
   (3 s on a laptop), so the page defaults to 5,000.
 - **Weather forecasts** for all stadiums come from one Open-Meteo request, retried on rate limits and server errors.
-  If it still fails, games show typical weather (the tooltip says why) and a background thread retries every 5 minutes.
-  `GET /api/status` shows the last forecast error; failures are also in Render's log.
+  Render's shared IP addresses often exhaust Open-Meteo's free daily quota; then Open-Meteo is skipped until the
+  quota resets and the **US National Weather Service** (`api.weather.gov`, about 7 days ahead) is used instead.
+  If both fail, games show typical weather (the tooltip says why) and a background thread retries every 5 minutes.
+  `GET /api/status` shows each stadium's forecast source and the last error; problems are also in Render's log.
 - Next season: the weather archives are named for the season they serve (`archive_*_2026.json`). When ESPN's
   current season becomes 2027, run the app locally once so it downloads `archive_*_2027.json`, then commit them
   (and add `season_2026.json` / `pass_rates_2026.json` to the committed list in `.gitignore`).

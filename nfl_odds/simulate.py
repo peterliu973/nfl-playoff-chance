@@ -242,6 +242,7 @@ def run(data: SeasonData, s: Settings) -> dict:
     div_win = dict.fromkeys(ABBRS, 0)
     seed_counts = {t: [0] * 7 for t in ABBRS}
     wins_total = dict.fromkeys(ABBRS, 0.0)
+    wlt_total = {t: [0, 0, 0] for t in ABBRS}
 
     for i in range(s.sims):
         logs = {t: list(v) for t, v in base.items()}
@@ -251,8 +252,12 @@ def run(data: SeasonData, s: Settings) -> dict:
             logs[a].append((h, 1.0 - r, -m))
         season = Season(logs, py_rng)
         for t in ABBRS:
-            w, _, tie = season.wlt[t]
+            w, loss, tie = season.wlt[t]
             wins_total[t] += w + 0.5 * tie
+            tot = wlt_total[t]
+            tot[0] += w
+            tot[1] += loss
+            tot[2] += tie
         for conf in CONFERENCES:
             for k, t in enumerate(season.seeds(conf)):
                 playoff[t] += 1
@@ -285,6 +290,7 @@ def run(data: SeasonData, s: Settings) -> dict:
             "pass_rate": round(data.pass_rates.get(t, float("nan")), 3) if t in data.pass_rates else None,
             "playoff": playoff[t] / n, "division_win": div_win[t] / n, "bye": seed_counts[t][0] / n,
             "seeds": [c / n for c in seed_counts[t]], "avg_wins": wins_total[t] / n,
+            "proj_wlt": [round(c / n, 2) for c in wlt_total[t]],
         })
 
     actual = data.actual_games or data.games

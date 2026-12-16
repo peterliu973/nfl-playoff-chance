@@ -10,7 +10,8 @@ const state = {
   prev: null,              // playoff % by team from the run before the current one
   teams: {},               // abbr -> team row of the current result
   week: null,              // selected week tab
-  sort: { AFC: { key: "playoff", dir: -1 }, NFC: { key: "playoff", dir: -1 } },
+  sort: { AFC: { key: "playoff", dir: -1 }, NFC: { key: "playoff", dir: -1 }, DIV: { key: "playoff", dir: -1 } },
+  team: null,              // page filter: null = whole league, else a team abbreviation
   controller: null,
   timer: null,
   config: null,            // model constants from /api/config (About dialog)
@@ -23,7 +24,8 @@ const state = {
 const COLUMNS = [
   { key: "team", label: "Team", cls: "l", val: (t) => t.short },
   { key: "record", label: "W-L-T", val: (t) => t.w + t.t / 2 - t.l / 1000 },
-  { key: "avg_wins", label: "Proj. W", val: (t) => t.avg_wins, tip: "Average final win total across all simulated seasons" },
+  { key: "proj", label: "Proj. W-L-T", val: (t) => t.proj_wlt[0] - t.proj_wlt[1] / 1000,
+    tip: "Projected final record: average wins, losses and ties across all simulated seasons. Ties are shown only when they average at least 0.05 (simulated games tie about 0.3% of the time)." },
   { key: "playoff", label: "Playoffs", val: (t) => t.playoff },
   { key: "division_win", label: "Division", val: (t) => t.division_win },
   { key: "bye", label: "#1 seed", val: (t) => t.bye, tip: "Chance of the #1 seed, the only first-round bye" },
@@ -47,6 +49,12 @@ function columns() {
 }
 
 function sum(a) { return a.reduce((x, y) => x + y, 0); }
+
+/** Projected final record, e.g. "13.8-3.2" or "9.4-6.6-1" when the team has a tie. */
+function fmtProj(t) {
+  const [w, l, tie] = t.proj_wlt;
+  return `${w.toFixed(1)}-${l.toFixed(1)}${tie >= 0.05 ? "-" + +tie.toFixed(1) : ""}`;
+}
 
 function fmtPct(p) {
   if (p >= 1) return "100%";
@@ -224,7 +232,19 @@ function render() {
     : `${m.season} season · ${m.next_week ? `next up: Week ${m.next_week}` : "regular season complete"} · data fetched ${loaded}`;
   renderReplayBar();
   renderScorecard();
-  for (const conf of ["AFC", "NFC"]) renderTable(conf, state.result.teams.filter((t) => t.conf === conf));
+  fillTeamFilter();
+  const focus = state.team && state.teams[state.team];
+  $("teamCard").hidden = !focus;
+  $("divCard").hidden = !focus;
+  for (const conf of ["AFC", "NFC"]) {
+    $("confCard-" + conf).hidden = !!focus && focus.conf !== conf;
+    if (!focus || focus.conf === conf) renderTable(conf, state.result.teams.filter((t) => t.conf === conf));
+  }
+  if (focus) {
+    renderTeamCard(focus);
+    $("divTitle").textContent = focus.division;
+    renderTable("DIV", state.result.teams.filter((t) => t.division === focus.division));
+  }
   renderGames();
   if ($("about").open) fillAboutLive();
 }
@@ -283,15 +303,15 @@ function rowHtml(t, cols) {
     const d = (t.playoff - state.prev[t.abbr]) * 100;
     if (Math.abs(d) >= 0.5) delta = `<span class="delta ${d > 0 ? "up" : "down"}">${d > 0 ? "▲" : "▼"} ${Math.abs(d).toFixed(1)}</span>`;
   }
-  return `<tr class="${t.playoff < 0.001 ? "faded" : ""}">
+  return `<tr class="${t.playoff < 0.001 ? "faded" : ""}${t.abbr === state.team ? " sel" : ""}">
     <td class="l teamcell" style="--team:${teamColor(t.abbr)}">
       <button type="button" class="team-btn" data-team="${t.abbr}" data-tt="${teamTip}"
-        aria-label="${esc(t.name)}: show odds week by week">${logo(t.abbr)}
+        aria-label="${esc(t.name)}: focus the page on this team">${logo(t.abbr)}
         <span class="tname"><b>${esc(t.short)}</b><small>${t.abbr} · ${esc(t.division.split(" ")[1])}</small></span>
       </button>
     </td>
     <td>${rec}</td>
-    <td>${t.avg_wins.toFixed(1)}</td>
+    <td class="proj">${fmtProj(t)}</td>
     <td><div class="hero"><span class="bar"><i style="width:${(t.playoff * 100).toFixed(1)}%"></i></span>
       <span class="num">${fmtPct(t.playoff)}${delta}</span></div></td>
     ${actualCell}
@@ -352,7 +372,7 @@ function weatherInfo(w) {
       ? "<b>Typical weather</b> for this stadium and date. The forecast service is not answering right now; the server retries every few minutes and switches to the forecast when it gets one."
     : typical ? "<b>Typical weather</b> for this stadium and date over the 5 seasons before (too far out for a forecast)."
       : observed ? "<b>Observed weather</b> for the 3 hours from kickoff (ERA5 archive), standing in for the forecast available at the time."
-        : "<b>Forecast</b> for the 3 hours from kickoff (Open-Meteo).",
+        : `<b>Forecast</b> for the 3 hours from kickoff (${w.source === "NWS" ? "US National Weather Service" : "Open-Meteo"}).`,
     `Temperature ${w.temp_f}°F · wind ${w.wind_mph} mph`,
     `Hours with heavy rain or snow: ${Math.round(w.p_precip * 100)}% · any snow: ${Math.round(w.p_snow * 100)}%`,
   ].join("<br>");
@@ -369,8 +389,97 @@ function fmtWhen(g) {
     d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
+/** Team filter: options once the team list is known. */
+function fillTeamFilter() {
+  const sel = $("teamFilter");
+  if (state.team && !state.teams[state.team]) { state.team = null; syncControls(); }
+  if (sel.options.length <= 1) {
+    const teams = Object.values(state.teams);
+    const group = (conf) => `<optgroup label="${conf}">` + teams.filter((t) => t.conf === conf)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((t) => `<option value="${t.abbr}">${esc(t.name)}</option>`).join("") + `</optgroup>`;
+    sel.innerHTML = `<option value="">Whole league</option>` + group("AFC") + group("NFC");
+  }
+  sel.value = state.team || "";
+}
+
+function setTeamFilter(abbr) {
+  state.team = abbr && state.teams[abbr] ? abbr : null;
+  syncControls();
+  if (state.result) render();
+}
+
+/** Summary card for the selected team: chances, where it finishes, ratings. */
+function renderTeamCard(t) {
+  const sign = (v) => (v > 0 ? "+" : "") + v.toFixed(1);
+  const rec = `${t.w}-${t.l}${t.t ? "-" + t.t : ""}`;
+  const games = state.result.games.filter((g) => g.home === t.abbr || g.away === t.abbr);
+  const locked = games.filter((g) => state.forced[g.id]).length;
+  const delta = (() => {
+    if (!state.prev || !(t.abbr in state.prev)) return "";
+    const d = (t.playoff - state.prev[t.abbr]) * 100;
+    return Math.abs(d) >= 0.5 ? `<span class="delta ${d > 0 ? "up" : "down"}">${d > 0 ? "▲" : "▼"} ${Math.abs(d).toFixed(1)}</span>` : "";
+  })();
+  const h = state.result.hindsight;
+  let actual = "";
+  if (state.hindsight && h && h.seeds) {
+    const i = (h.seeds[t.conf] || []).indexOf(t.abbr);
+    actual = i >= 0 ? `<span class="actual in">Actual: ✓ #${i + 1} seed</span>` : `<span class="actual out">Actual: ✗ missed</span>`;
+  }
+  const finish = [...t.seeds.map((p, i) => [`#${i + 1}`, p, i === 0 ? "bye" : i < 4 ? "division" : "wild card"]),
+    ["Out", Math.max(0, 1 - t.playoff), "misses playoffs"]];
+  const max = Math.max(0.01, ...finish.map((f) => f[1]));
+  const bars = finish.map(([k, p, what], i) => `<div class="sd-row${i === 7 ? " out" : ""}">
+      <span class="sd-k">${k}</span><span class="sd-what">${what}</span>
+      <span class="sd-bar"><i style="width:${(p / max * 100).toFixed(1)}%"></i></span><span class="sd-v">${fmtPct(p)}</span></div>`).join("");
+  $("teamCard").style.setProperty("--team", teamColor(t.abbr));
+  $("teamCard").innerHTML = `
+    <div class="tc-head">
+      ${logo(t.abbr, "logo lg")}
+      <div class="tc-title"><h2>${esc(t.name)}</h2>
+        <p class="sub">${rec} · ${esc(t.division)} · ${games.length ? `${games.length} game${games.length > 1 ? "s" : ""} left` : "season finished"}${locked ? ` · ${locked} locked` : ""} ${actual}</p></div>
+      <div class="tc-actions">
+        <button type="button" class="btn ghost small" id="tcWeekly">Odds by week</button>
+        <button type="button" class="btn ghost small" id="tcClear" aria-label="Show the whole league">✕ Whole league</button>
+      </div>
+    </div>
+    <div class="stats tc-stats">
+      <div><b>${fmtPct(t.playoff)}${delta}</b><span>Make the playoffs</span></div>
+      <div><b>${fmtPct(t.division_win)}</b><span>Win the ${esc(t.division)}</span></div>
+      <div><b>${fmtPct(t.bye)}</b><span>#1 seed (first-round bye)</span></div>
+      <div><b>${fmtProj(t)}</b><span>Projected record</span></div>
+    </div>
+    <div class="tc-grid">
+      <div><h3>Where they finish</h3><div class="sd">${bars}</div></div>
+      <div><h3>Ratings</h3><table class="tc-kv">
+        <tr><td>Elo</td><td>${t.elo}</td></tr>
+        <tr><td>Offense (pts vs avg)</td><td>${sign(t.off)}</td></tr>
+        <tr><td>Defense (pts vs avg)</td><td>${sign(t.def)}</td></tr>
+        <tr><td>Points for / against</td><td>${t.pf} / ${t.pa}</td></tr>
+        ${t.pass_rate ? `<tr><td>Pass rate</td><td>${Math.round(t.pass_rate * 100)}%</td></tr>` : ""}
+      </table></div>
+    </div>`;
+  $("tcWeekly").addEventListener("click", () => openWeekly(t.abbr));
+  $("tcClear").addEventListener("click", () => setTeamFilter(null));
+}
+
 function renderGames() {
   const games = state.result.games;
+  const focus = state.team && state.teams[state.team];
+  $("weekTabs").hidden = !!focus;
+  if (focus) {
+    const list = games.filter((g) => g.home === focus.abbr || g.away === focus.abbr);
+    const ids = new Set(list.map((g) => g.id));
+    const other = Object.keys(state.forced).filter((id) => !ids.has(id)).length;
+    $("gamesSub").textContent = `The ${focus.short}' remaining games. Click a team to lock in a win.`;
+    $("games").innerHTML = (list.length
+      ? list.map((g) => `<p class="wk-label">Week ${g.week}</p>` + matchHtml(g)).join("")
+      : `<p class="week-empty">No games left for the ${esc(focus.short)}.</p>`) +
+      (other ? `<p class="week-empty">${other} pick${other > 1 ? "s" : ""} on other teams' games still apply.</p>` : "");
+    $("clearPicks").disabled = Object.keys(state.forced).length === 0;
+    return;
+  }
+  $("gamesSub").textContent = "Click a team to lock in a win. Odds update automatically.";
   const weeks = [...new Set(games.map((g) => g.week))].sort((a, b) => a - b);
   if (!weeks.includes(state.week)) state.week = weeks[0];
 
@@ -519,6 +628,7 @@ function syncControls() {
   const url = new URL(location.href);
   if (live) { url.searchParams.delete("season"); url.searchParams.delete("week"); }
   else { url.searchParams.set("season", state.season); url.searchParams.set("week", state.asOf); }
+  if (state.team) url.searchParams.set("team", state.team); else url.searchParams.delete("team");
   history.replaceState(null, "", url);
 }
 
@@ -550,6 +660,7 @@ async function init() {
     let week = q.get("week") ? parseInt(q.get("week"), 10) : null;
     if (week !== null && !(week >= 1 && week <= 18)) week = null;
     if (q.get("hindsight") === "1") state.hindsight = true;
+    if (/^[A-Za-z]{2,3}$/.test(q.get("team") || "")) state.team = q.get("team").toUpperCase();
     state.season = season;
     state.asOf = week;
     if (season !== si.current && week === null) state.asOf = 18;
@@ -670,7 +781,7 @@ const SERIES = [
   { key: "division_win", label: "Division", color: "var(--s2)" },
   { key: "bye", label: "#1 seed", color: "var(--s3)" },
 ];
-const traj = { abbr: null, key: null, data: null, timer: null, idx: null, pts: [], geo: null };
+const traj = { abbr: null, key: null, data: null, timer: null, idx: null, pts: [], geo: null, metric: "playoff" };
 
 function trajQuery() {
   const b = body(0);
@@ -680,21 +791,47 @@ function trajQuery() {
   }).toString();
 }
 
-function openTeam(abbr) {
-  const t = state.teams[abbr];
-  if (!t) return;
+/** Open the odds-by-week dialog for one team (abbr) or the whole league (null). */
+function openWeekly(abbr) {
+  if (abbr && !state.teams[abbr]) return;
   tooltip.hidden = true;
-  traj.abbr = abbr;
+  traj.abbr = abbr || null;
   traj.idx = null;
-  $("teamLogo").innerHTML = logo(abbr);
-  $("teamTitle").textContent = t.name;
-  $("teamSub").textContent = `${state.season} season · chances at the start of each week`;
-  $("trajLegend").innerHTML = SERIES.map((s) => `<span><i class="key" style="--c:${s.color}"></i>${s.label}</span>`).join("");
+  hideTrajPoint();
+  fillTrajFilter();
+  setWeeklyHeader();
   const q = trajQuery();
   if (q !== traj.key) { traj.key = q; traj.data = null; }
   drawTraj();
-  $("teamDlg").showModal();
+  history.replaceState(null, "", location.pathname + location.search + (traj.abbr ? `#team/${traj.abbr}` : "#league"));
+  if (!$("teamDlg").open) $("teamDlg").showModal();
   pollTraj();
+}
+
+function fillTrajFilter() {
+  const teams = Object.values(state.teams);
+  const group = (conf) => `<optgroup label="${conf}">` + teams.filter((t) => t.conf === conf)
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((t) => `<option value="${t.abbr}">${esc(t.name)}</option>`).join("") + `</optgroup>`;
+  $("trajFilter").innerHTML = `<option value="">Whole league (all 32 teams)</option>` + group("AFC") + group("NFC");
+  $("trajFilter").value = traj.abbr || "";
+}
+
+function setWeeklyHeader() {
+  const league = !traj.abbr;
+  const metric = SERIES.find((s) => s.key === traj.metric);
+  $("teamDlg").classList.toggle("league", league);
+  $("teamLogo").innerHTML = league ? "" : logo(traj.abbr);
+  $("teamTitle").textContent = league ? "Whole league" : state.teams[traj.abbr].name;
+  $("teamSub").textContent = league
+    ? `${state.season} season · chance of ${metric.label === "#1 seed" ? "the #1 seed" : metric.label === "Division" ? "winning the division" : "making the playoffs"} at the start of each week`
+    : `${state.season} season · chances at the start of each week`;
+  $("trajMetric").hidden = !league;
+  $("trajTableToggle").hidden = league;
+  $("trajMetric").querySelectorAll("button").forEach((b) => b.setAttribute("aria-checked", b.dataset.metric === traj.metric));
+  $("trajLegend").innerHTML = league
+    ? `<span class="heat-legend">0%<i class="heat-scale"></i>100%</span>`
+    : SERIES.map((s) => `<span><i class="key" style="--c:${s.color}"></i>${s.label}</span>`).join("");
 }
 
 async function pollTraj() {
@@ -720,14 +857,20 @@ function trajLimit() {
   return state.asOf !== null && !state.hindsight ? state.asOf : Infinity;
 }
 
-function trajPoints() {
+/** The weeks the dialog may show, each with every team's odds; plus Final when allowed. */
+function trajColumns() {
   const d = traj.data;
   if (!d) return [];
   const limit = trajLimit();
-  const pts = d.points.filter((p) => p.week <= limit)
-    .map((p) => ({ week: p.week, live: p.live, label: String(p.week), ...p.teams[traj.abbr] }));
-  if (d.final && limit === Infinity) pts.push({ final: true, label: "Final", ...d.final[traj.abbr] });
-  return pts;
+  const cols = d.points.filter((p) => p.week <= limit)
+    .map((p) => ({ week: p.week, live: p.live, label: String(p.week), teams: p.teams }));
+  if (d.final && limit === Infinity) cols.push({ final: true, label: "Final", teams: d.final });
+  return cols;
+}
+
+function trajPoints() {
+  if (!traj.abbr) return [];
+  return trajColumns().map((c) => ({ week: c.week, live: c.live, final: c.final, label: c.label, ...c.teams[traj.abbr] }));
 }
 
 function trajSlots(pts) {
@@ -752,12 +895,18 @@ function drawTraj() {
     : d.status === "error" ? `Could not compute the weekly history: ${d.error}` : "";
   const sims = d ? d.sims : 2000;
   const hw = (1.96 * Math.sqrt(0.25 / sims) * 100).toFixed(1);
+  const league = !traj.abbr;
+  const cols = trajColumns();
   $("trajNote").innerHTML =
-    `Each point is a separate run of ${sims.toLocaleString()} simulated seasons, using only what was known at the start of that week ` +
+    `Each ${league ? "column" : "point"} is a separate run of ${sims.toLocaleString()} simulated seasons, using only what was known at the start of that week ` +
     `and the current model settings (picks are ignored), so expect about ±${hw} points of Monte Carlo error near 50%. ` +
-    (pts.some((p) => p.final) ? "<b>Final</b> is what actually happened (100% or 0%). " : "") +
+    (cols.some((c) => c.final) ? `<b>Final</b> is what actually happened${league ? " (✓ = yes)" : " (100% or 0%)"}. ` : "") +
     (trajLimit() !== Infinity ? "Later weeks are hidden in this replay: turn on <b>Show actual results</b> to see the rest of the season. " : "") +
-    "Click a week to replay from it.";
+    (league ? "Click a team for its chart, or a cell to replay from that week." : "Click a week to replay from it.");
+  $("trajChart").hidden = league;
+  $("leagueWrap").hidden = !league;
+  $("trajTableWrap").hidden = league || !$("trajTable").checked;
+  if (league) { drawLeague(cols); return; }
 
   const W = 760, H = 300, m = { l: 44, r: 118, t: 22, b: 34 };
   const n = trajSlots(pts);
@@ -858,6 +1007,70 @@ function activateTrajPoint(i) {
   setScenario(state.season, p.live ? null : p.week);
 }
 
+const DIV_ORDER = ["East", "North", "South", "West"];
+
+function heatText(p, final, metric, seed) {
+  if (final) return metric === "playoff" && seed ? `✓${seed}` : p ? "✓" : "–";
+  if (p <= 0) return "0";
+  if (p >= 1) return "100";
+  if (p < 0.005) return "<1";
+  if (p > 0.995) return ">99";
+  return String(Math.round(p * 100));
+}
+
+function drawLeague(cols) {
+  const wrap = $("leagueWrap");
+  const d = traj.data;
+  if (!cols.length) {
+    wrap.innerHTML = !d || d.status === "running" ? `<div class="traj-loading">${PITCH_HTML}</div>` : "";
+    return;
+  }
+  const key = traj.metric;
+  const vw = viewedWeek();
+  const last = cols[cols.length - 1];
+  const teams = Object.values(state.teams);
+  let body = "";
+  for (const conf of ["AFC", "NFC"]) {
+    for (const dv of DIV_ORDER) {
+      const rows = teams.filter((t) => t.conf === conf && t.division.endsWith(dv))
+        .sort((a, b) => (last.teams[b.abbr]?.[key] ?? 0) - (last.teams[a.abbr]?.[key] ?? 0) || a.short.localeCompare(b.short));
+      if (!rows.length) continue;
+      body += `<tr class="div-row"><th scope="colgroup" colspan="${cols.length + 1}">${conf} ${dv}</th></tr>`;
+      body += rows.map((t) => `<tr><th scope="row"><button type="button" class="lt-team" data-team="${t.abbr}"
+          aria-label="${esc(t.name)}: show chart">${logo(t.abbr, "logo sm")}<span>${esc(t.short)}</span></button></th>` +
+        cols.map((c, i) => {
+          const v = c.teams[t.abbr] || {};
+          const p = v[key] ?? 0;
+          const cur = !c.final && c.week === vw ? " cur" : "";
+          return `<td class="hc${p >= 0.6 ? " hi" : ""}${c.final ? " fin" : ""}${cur}" data-i="${i}" data-team="${t.abbr}" style="--p:${p.toFixed(4)}">` +
+            `${heatText(p, c.final, key, v.seed)}</td>`;
+        }).join("") + `</tr>`).join("");
+    }
+  }
+  wrap.innerHTML = `<table class="league"><thead><tr><th scope="col" class="lt-head">Week</th>` +
+    cols.map((c) => `<th scope="col" class="${!c.final && c.week === vw ? "cur" : ""}">${c.label}</th>`).join("") +
+    `</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+function showLeagueTip(cell) {
+  const c = trajColumns()[+cell.dataset.i];
+  const t = state.teams[cell.dataset.team];
+  if (!c || !t) return;
+  const v = c.teams[t.abbr];
+  const title = c.final ? `${t.name} · Final · ${rec(v)}${v.seed ? ` · #${v.seed} seed` : " · missed"}`
+    : `${t.name} · ${c.live ? "now" : `start of week ${c.week}`} · ${rec(v)}`;
+  const tipEl = $("trajTip");
+  tipEl.innerHTML = `<div class="tt-title">${esc(title)}</div><table>${SERIES.map((s) =>
+    `<tr><td>${s.label}</td><td>${fmtPct(v[s.key])}</td></tr>`).join("")}</table>` +
+    (c.final ? "" : `<div class="hint">${c.live ? "Click to return to live" : "Click to replay from this week"}</div>`);
+  tipEl.hidden = false;
+  const host = tipEl.offsetParent.getBoundingClientRect(), r = cell.getBoundingClientRect();
+  let left = r.right - host.left + 8;
+  if (left + tipEl.offsetWidth > host.width - 8) left = r.left - host.left - tipEl.offsetWidth - 8;
+  tipEl.style.left = Math.max(8, left) + "px";
+  tipEl.style.top = (r.top - host.top + tipEl.offsetParent.scrollTop - 4) + "px";
+}
+
 function drawTrajTable() {
   const vw = viewedWeek();
   $("trajTableWrap").innerHTML = `<table><thead><tr><th scope="col">Week</th><th scope="col">Record</th>` +
@@ -869,7 +1082,9 @@ function drawTrajTable() {
 
 $("tables").addEventListener("click", (e) => {
   const b = e.target.closest(".team-btn");
-  if (b) openTeam(b.dataset.team);
+  if (!b) return;
+  setTeamFilter(b.dataset.team);
+  window.scrollTo({ top: 0, behavior: "smooth" });
 });
 $("trajChart").addEventListener("mousemove", (e) => {
   const r = e.target.closest(".hit");
@@ -890,6 +1105,30 @@ $("trajChart").addEventListener("keydown", (e) => {
   } else if (e.key === "Enter" && traj.idx !== null) activateTrajPoint(traj.idx);
 });
 $("trajChart").addEventListener("blur", hideTrajPoint);
+$("leagueWrap").addEventListener("mouseover", (e) => {
+  const cell = e.target.closest("td.hc");
+  if (cell) showLeagueTip(cell); else $("trajTip").hidden = true;
+});
+$("leagueWrap").addEventListener("mouseleave", () => { $("trajTip").hidden = true; });
+$("leagueWrap").addEventListener("click", (e) => {
+  const team = e.target.closest(".lt-team");
+  if (team) { openWeekly(team.dataset.team); return; }
+  const cell = e.target.closest("td.hc");
+  if (!cell) return;
+  const c = trajColumns()[+cell.dataset.i];
+  if (!c || c.final) return;
+  $("teamDlg").close();
+  setScenario(state.season, c.live ? null : c.week);
+});
+$("trajFilter").addEventListener("change", () => openWeekly($("trajFilter").value || null));
+$("trajMetric").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-metric]");
+  if (!b) return;
+  traj.metric = b.dataset.metric;
+  setWeeklyHeader();
+  drawTraj();
+});
+$("teamFilter").addEventListener("change", () => setTeamFilter($("teamFilter").value || null));
 $("trajTable").addEventListener("change", () => {
   $("trajTableWrap").hidden = !$("trajTable").checked;
   if ($("trajTable").checked) drawTrajTable();
@@ -899,7 +1138,7 @@ $("teamDlg").addEventListener("click", (e) => { if (e.target === $("teamDlg")) $
 $("teamDlg").addEventListener("close", () => {
   clearTimeout(traj.timer);
   hideTrajPoint();
-  if (location.hash.startsWith("#team")) history.replaceState(null, "", location.pathname + location.search);
+  if (location.hash.startsWith("#team") || location.hash === "#league") history.replaceState(null, "", location.pathname + location.search);
 });
 
 // ---------------------------------------------------------------- tooltip
@@ -1014,7 +1253,8 @@ darkMQ.addEventListener("change", () => { if (state.result) render(); });
 /** Deep link: #about or #about/<tab> (overview, data, models, sim, noise, weather, hfa, tb, limits). */
 async function openFromHash() {
   const team = location.hash.match(/^#team\/(\w+)/);
-  if (team && state.teams[team[1].toUpperCase()]) { openTeam(team[1].toUpperCase()); return; }
+  if (team && state.teams[team[1].toUpperCase()]) { openWeekly(team[1].toUpperCase()); return; }
+  if (location.hash === "#league") { openWeekly(null); return; }
   const m = location.hash.match(/^#about(?:\/(\w+))?/);
   if (!m) return;
   await openAbout();

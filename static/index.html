@@ -15,7 +15,13 @@
           <path d="M11 21 21 11M13 15l4 4M15 13l4 4M17 11l4 4M11 17l4 4" />
         </svg>
         <div>
-          <h1>NFL Playoff Odds</h1>
+          <div class="title-row">
+            <h1>NFL Playoff Odds</h1>
+            <button id="aboutBtn" class="btn ghost about-btn" aria-haspopup="dialog">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5" /><path d="M10 9v5M10 6.2v.1" /></svg>
+              How it works
+            </button>
+          </div>
           <p class="meta" id="meta">Loading season data…</p>
         </div>
       </div>
@@ -31,6 +37,12 @@
           </div>
           <button id="liveBtn" class="btn live" data-tip="Jump to the live state of the current season"><i class="live-dot"></i>Live</button>
         </div>
+        <label class="sims team-ctl">
+          <span>Show</span>
+          <select id="teamFilter" data-tip="Whole league, or focus the page on one team: its summary, division, conference and games">
+            <option value="">Whole league</option>
+          </select>
+        </label>
         <label class="sims">
           <span>Simulations</span>
           <select id="sims">
@@ -40,10 +52,6 @@
             <option value="25000">25,000</option>
           </select>
         </label>
-        <button id="aboutBtn" class="btn ghost" aria-haspopup="dialog">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5" /><path d="M10 9v5M10 6.2v.1" /></svg>
-          How it works
-        </button>
         <button id="refresh" class="btn ghost" data-tip="Fetch fresh scores, betting lines and forecasts">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 1 1-1.8-4.3M16 3v4h-4" /></svg>
           Refresh data
@@ -100,7 +108,15 @@
           </div>
         </div>
         <section class="card scorecard" id="scorecard" hidden aria-label="How the odds did"></section>
-        <section class="card conf">
+        <section class="card team-card" id="teamCard" hidden aria-label="Team summary"></section>
+        <section class="card conf" id="divCard" hidden>
+          <div class="card-head">
+            <h2 id="divTitle">Division</h2>
+            <span class="card-note">Division winner gets a top-4 seed</span>
+          </div>
+          <div class="table-wrap"><table id="table-DIV" class="odds"></table></div>
+        </section>
+        <section class="card conf" id="confCard-AFC">
           <div class="card-head">
             <h2>AFC</h2>
             <div class="legend" aria-label="Seed bar legend">
@@ -112,7 +128,7 @@
           </div>
           <div class="table-wrap"><table id="table-AFC" class="odds"></table></div>
         </section>
-        <section class="card conf">
+        <section class="card conf" id="confCard-NFC">
           <div class="card-head">
             <h2>NFC</h2>
             <div class="legend" aria-hidden="true">
@@ -130,7 +146,7 @@
         <div class="panel-head">
           <div>
             <h2>What if…</h2>
-            <p class="sub">Click a team to lock in a win. Odds update automatically.</p>
+            <p class="sub" id="gamesSub">Click a team to lock in a win. Odds update automatically.</p>
           </div>
           <button id="clearPicks" class="btn ghost small" disabled>Clear picks</button>
         </div>
@@ -197,8 +213,11 @@
             </ol>
 
             <h3>Outputs</h3>
-            <p>Per team: P(playoffs), P(division title), P(#1 seed), the full seed distribution P(seed = k), k = 1…7, and E[final wins].
-              The what-if panel conditions the simulation on chosen results (see <em>Simulation</em>).</p>
+            <p>Per team: P(playoffs), P(division title), P(#1 seed), the full seed distribution P(seed = k), k = 1…7, and the projected final record (E[wins], E[losses], E[ties]; a simulated game ends tied about 0.3% of the time, so ties are shown only from 0.05).
+              The what-if panel conditions the simulation on chosen results (see <em>Simulation</em>).
+              The <b>Show</b> filter (or <code>?team=ABR</code>) focuses the page on one team: a summary card with its seed
+              distribution and ratings, its division and conference tables, and only its games in the what-if panel. It is a view
+              filter only: the simulation still covers all 32 teams, and picks on other games still count.</p>
 
             <h3>Stack &amp; API</h3>
             <table class="kv">
@@ -231,8 +250,13 @@
                   <td>hourly <code>temperature_2m</code>, <code>wind_speed_10m</code>, <code>precipitation</code>, <code>snowfall</code>, 16 days.
                     All stadiums with a game in range in <b>one</b> multi-location request, retried on 429/5xx/network errors
                     (waits <span data-cfg="weather.FORECAST_RETRY_WAITS">2, 6, 15</span> s, or the server's <code>Retry-After</code>).
-                    If it still fails: the last forecast on disk, else typical weather flagged as such, and a background
-                    retry every 5 minutes (hourly refresh otherwise).</td><td>3 h per stadium</td></tr>
+                    A "daily/hourly limit" reply is not retried: Open-Meteo is skipped until the quota resets.</td><td>3 h per stadium</td></tr>
+                <tr><td><b>US National Weather Service</b> (backup)</td>
+                  <td><code>api.weather.gov</code> gridpoint forecast (about 7 days): temperature, wind speed, precipitation and
+                    snowfall amounts, each over 1–6 h periods, expanded to hours and converted to °F, mph, mm/h and cm/h.
+                    Used for any stadium Open-Meteo did not return. If both fail: the last forecast on disk, else typical
+                    weather flagged as such, with a background retry every 5 minutes (hourly refresh otherwise).</td>
+                  <td>3 h per stadium; grid location permanent</td></tr>
                 <tr><td><b>Open-Meteo archive</b> (ERA5 reanalysis)</td>
                   <td>same variables, every Sep–Jan hour since <span data-cfg="weather.ARCHIVE_START">2016-09-01</span> (one request per
                     stadium, rate-limited, downloaded in the background). Feeds typical weather (the
@@ -469,11 +493,14 @@ skill    = 1 − Brier / Brier_baseline</pre>
               shows the expected pattern: the score improves as the season goes on.</p>
 
             <h3>Week-by-week chart</h3>
-            <p>Click a team name to see its chances of making the playoffs, winning the division and getting the #1 seed at the
-              start of every week. Each point is a full replay (the same no-look-ahead view as above) at
+            <p>Pick a team (click its name in a table, or use the <b>Show</b> filter), then <b>Odds by week</b> on its card, to see its
+              chances of making the playoffs, winning the division and getting the #1 seed at the start of every week. Each point is a full replay (the same no-look-ahead view as above) at
               <span data-cfg="simulate.TRAJECTORY_SIMS">2000</span> simulated seasons, run once per season and model setting in a
               background thread on the server; the chart fills in as weeks finish (about 1 s per week once a season is cached).
               Your picks are ignored so the line shows the model, not a what-if.</p>
+            <p>The <b>Odds by week</b> button opens the same data for the <b>whole league</b>: a heatmap of every team (rows,
+              grouped by division) by week (columns), shaded light to dark by probability, for playoffs, division or the #1 seed.
+              The <b>Show</b> filter at the top of the dialog switches between the whole league and any single team.</p>
             <p>The spoiler switch applies here too: in a replay with <b>Show actual results</b> off, the chart stops at the replay
               week. With it on, the whole season is shown plus a <b>Final</b> point at 100% or 0% (dotted, as it is an outcome,
               not a forecast). Click any week to jump the main page to that replay.</p>
@@ -549,14 +576,25 @@ skill    = 1 − Brier / Brier_baseline</pre>
         <button id="teamClose" class="btn ghost small" aria-label="Close">✕</button>
       </header>
       <div class="traj-body">
+        <div class="traj-filters">
+          <label class="traj-filter">Show
+            <select id="trajFilter" aria-label="Show the whole league or one team"></select>
+          </label>
+          <div class="seg" id="trajMetric" role="radiogroup" aria-label="Chance shown" hidden>
+            <button type="button" role="radio" data-metric="playoff" aria-checked="true">Playoffs</button>
+            <button type="button" role="radio" data-metric="division_win" aria-checked="false">Division</button>
+            <button type="button" role="radio" data-metric="bye" aria-checked="false">#1 seed</button>
+          </div>
+        </div>
         <div class="traj-bar">
           <div class="traj-legend" id="trajLegend" aria-hidden="true"></div>
-          <label class="toggle small-switch"><input type="checkbox" role="switch" id="trajTable"><span class="track" aria-hidden="true"></span><span class="lbl">Show table</span></label>
+          <label class="toggle small-switch" id="trajTableToggle"><input type="checkbox" role="switch" id="trajTable"><span class="track" aria-hidden="true"></span><span class="lbl">Show table</span></label>
         </div>
         <p class="traj-status" id="trajStatus" role="status"></p>
         <div class="traj-chart" id="trajChart"></div>
         <div class="traj-tip" id="trajTip" hidden></div>
         <div class="traj-table" id="trajTableWrap" hidden></div>
+        <div class="league-wrap" id="leagueWrap" hidden></div>
         <p class="traj-note" id="trajNote"></p>
       </div>
     </div>

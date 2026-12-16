@@ -90,6 +90,9 @@ def _loc(temp):
 def fc_env(monkeypatch, tmp_path):
     from nfl_odds import weather as W
     monkeypatch.setattr(W, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(W, "_om_blocked_until", None)
+    monkeypatch.setattr(W, "forecast_status", {**W.forecast_status, "sources": {}, "open_meteo_blocked_until": None})
+    monkeypatch.setattr(W, "_fetch_nws", lambda teams: ({}, {t.abbr: "down" for t in teams}))   # default: NWS down
     sleeps = []
     monkeypatch.setattr(W.time, "sleep", sleeps.append)
     return W, tmp_path, sleeps
@@ -104,29 +107,88 @@ def test_forecasts_retry_429_then_batch(fc_env, monkeypatch):
         calls.append(params)
         return replies.pop(0)
     monkeypatch.setattr(W.requests, "get", fake_get)
-    out = W.forecasts(["GB", "BUF"])
+    src = {}
+    out = W.forecasts(["GB", "BUF"], sources=src)
     assert len(calls) == 2 and calls[0]["latitude"].count(",") == 1        # one batched call per attempt
     assert sleeps == [9.0]                                                   # honoured Retry-After
     assert out["BUF"]["2026-12-20T18:00"][0] == 30.0 and out["GB"]["2026-12-20T18:00"][0] == 40.0   # sorted order
-    assert W.forecast_status["ok"] is True and (tmp / "forecast_GB.json").exists()
-    assert W.forecasts(["GB"]) == {"GB": json.loads((tmp / "forecast_GB.json").read_text())}   # fresh: from disk
+    assert src == {"BUF": "Open-Meteo", "GB": "Open-Meteo"} and W.forecast_status["ok"] is True
+    src2 = {}
+    again = W.forecasts(["GB"], sources=src2)                               # fresh: from disk, no call
+    assert len(calls) == 2 and again["GB"]["2026-12-20T18:00"][0] == 40.0 and src2 == {"GB": "Open-Meteo"}
 
 
 def test_forecasts_fail_uses_old_file_and_reports(fc_env, monkeypatch):
     W, tmp, sleeps = fc_env
     old = {"2026-12-20T18:00": [20.0, 3.0, 0.0, 0.0]}
-    (tmp / "forecast_GB.json").write_text(json.dumps(old))
+    (tmp / "forecast_GB.json").write_text(json.dumps(old))                  # legacy format: rows only
     import os
     os.utime(tmp / "forecast_GB.json", (0, 0))                              # stale
     monkeypatch.setattr(W.requests, "get", lambda *a, **k: _Resp(503, {"reason": "down"}))
-    out = W.forecasts(["GB", "CHI"])
-    assert out == {"GB": old}                                                # stale beats nothing
+    src = {}
+    out = W.forecasts(["GB", "CHI"], sources=src)
+    assert out == {"GB": old} and src == {"GB": "Open-Meteo"}               # stale beats nothing
     assert len(sleeps) == len(W.FORECAST_RETRY_WAITS)
     st = W.forecast_status
-    assert st["ok"] is False and "503" in st["error"] and st["missing"] == ["CHI"]
+    assert st["ok"] is False and "503" in st["error"] and "NWS" in st["error"] and st["missing"] == ["CHI"]
 
 
 def test_forecasts_bad_request_not_retried(fc_env, monkeypatch):
     W, tmp, sleeps = fc_env
     monkeypatch.setattr(W.requests, "get", lambda *a, **k: _Resp(400, {"reason": "bad"}))
     assert W.forecasts(["GB"]) == {} and sleeps == []
+
+
+def test_daily_quota_blocks_open_meteo_and_uses_nws(fc_env, monkeypatch):
+    W, tmp, sleeps = fc_env
+    calls = []
+    def fake_get(*a, **k):
+        calls.append(1)
+        return _Resp(429, {"error": True, "reason": "Daily API request limit exceeded. Please try again tomorrow."})
+    monkeypatch.setattr(W.requests, "get", fake_get)
+    nws_rows = {"2026-12-20T18:00": [25.0, 12.0, 0.5, 0.1]}
+    monkeypatch.setattr(W, "_fetch_nws", lambda teams: ({t.abbr: nws_rows for t in teams}, {}))
+    src = {}
+    out = W.forecasts(["GB"], sources=src)
+    assert len(calls) == 1 and sleeps == []                                 # no retries against a daily quota
+    assert out == {"GB": nws_rows} and src == {"GB": "NWS"}
+    assert W.forecast_status["open_meteo_blocked_until"] is not None
+    assert json.loads((tmp / "forecast_GB.json").read_text())["source"] == "NWS"
+    W.forecasts(["CHI"])                                                    # still blocked: Open-Meteo not asked
+    assert len(calls) == 1
+
+
+def test_nws_series_expands_periods_and_converts_units():
+    from nfl_odds import weather as W
+    assert W._iso_hours("PT1H") == 1 and W._iso_hours("PT6H") == 6 and W._iso_hours("P1D") == 24 and W._iso_hours("P1DT6H") == 30
+    temp = {"uom": "wmoUnit:degC", "values": [{"validTime": "2026-12-20T17:00:00+00:00/PT2H", "value": 0.0}]}
+    wind = {"uom": "wmoUnit:km_h-1", "values": [{"validTime": "2026-12-20T12:00:00-05:00/PT1H", "value": 16.09344}]}
+    rain = {"uom": "wmoUnit:mm", "values": [{"validTime": "2026-12-20T15:00:00+00:00/PT6H", "value": 6.0},
+                                           {"validTime": "2026-12-21T00:00:00+00:00/PT6H", "value": None}]}
+    t = W._nws_series(temp, per_hour=False)
+    assert t == {"2026-12-20T17:00": 32.0, "2026-12-20T18:00": 32.0}
+    assert W._nws_series(wind, per_hour=False) == {"2026-12-20T17:00": pytest.approx(10.0)}   # -05:00 -> UTC
+    r = W._nws_series(rain, per_hour=True)
+    assert len(r) == 6 and r["2026-12-20T18:00"] == 1.0                    # 6 mm over 6 h
+
+
+def test_nws_rows_shape(monkeypatch, tmp_path):
+    from nfl_odds import weather as W
+    from nfl_odds.teams import TEAMS
+    monkeypatch.setattr(W, "DATA_DIR", tmp_path)
+    grid = {"properties": {
+        "temperature": {"uom": "wmoUnit:degC", "values": [{"validTime": "2026-12-20T18:00:00+00:00/PT3H", "value": -5.0}]},
+        "windSpeed": {"uom": "wmoUnit:km_h-1", "values": [{"validTime": "2026-12-20T18:00:00+00:00/PT3H", "value": 32.18688}]},
+        "quantitativePrecipitation": {"uom": "wmoUnit:mm", "values": [{"validTime": "2026-12-20T18:00:00+00:00/PT3H", "value": 3.0}]},
+        "snowfallAmount": {"uom": "wmoUnit:mm", "values": [{"validTime": "2026-12-20T18:00:00+00:00/PT3H", "value": 30.0}]}}}
+    urls = []
+    def fake_get_json(url, params=None, timeout=20, tries=3):
+        urls.append(url)
+        if "/points/" in url:
+            return {"properties": {"forecastGridData": "https://api.weather.gov/gridpoints/GRB/1,1"}}
+        return grid
+    monkeypatch.setattr(W, "get_json", fake_get_json)
+    rows = W._nws_rows(TEAMS["GB"])
+    assert rows["2026-12-20T19:00"] == [23.0, 20.0, 1.0, 1.0]             # degF, mph, mm/h, cm/h
+    W._nws_rows(TEAMS["GB"])
+    assert sum("/points/" in u for u in urls) == 1                          # grid URL cached on disk

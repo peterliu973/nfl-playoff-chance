@@ -26,6 +26,18 @@ def test_probabilities_sum_to_slots(season_data):
             assert sum(t["seeds"]) == pytest.approx(t["playoff"])
 
 
+def test_projected_record(season_data):
+    """Projected W-L-T covers every game, starts from the current record, and simulated ties are rare."""
+    r = S.run(season_data, S.Settings(sims=400, seed=1))
+    for t in r["teams"]:
+        w, l, tie = t["proj_wlt"]
+        games = len([g for g in season_data.games if t["abbr"] in (g.home, g.away)])
+        assert w + l + tie == pytest.approx(games, abs=0.02)
+        assert w >= t["w"] - 1e-9 and l >= t["l"] - 1e-9
+        assert t["t"] - 1e-9 <= tie <= t["t"] + 0.01 * games
+        assert w + tie / 2 == pytest.approx(t["avg_wins"], abs=0.01)
+
+
 def test_finished_season_is_deterministic():
     """With no games left every team is either in (100%) or out (0%), matching direct seeding."""
     data = make_season(weeks=17, completed_weeks=17)
