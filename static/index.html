@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NFL Playoff Odds</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="viz-root">
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <ellipse cx="16" cy="16" rx="14" ry="9" transform="rotate(-35 16 16)" />
+          <path d="M11 21 21 11M13 15l4 4M15 13l4 4M17 11l4 4M11 17l4 4" />
+        </svg>
+        <div>
+          <h1>NFL Playoff Odds</h1>
+          <p class="meta" id="meta">Loading season data…</p>
+        </div>
+      </div>
+      <div class="actions">
+        <div class="when-ctl" role="group" aria-label="Season and week">
+          <label class="sr-only" for="season">Season</label>
+          <select id="season" data-tip="Season to show"></select>
+          <div class="stepper">
+            <button id="weekPrev" class="btn icon" aria-label="Previous week" data-tip="Previous week">‹</button>
+            <label class="sr-only" for="weekSel">As of week</label>
+            <select id="weekSel" data-tip="Replay from the start of this week: later results are hidden"></select>
+            <button id="weekNext" class="btn icon" aria-label="Next week" data-tip="Next week">›</button>
+          </div>
+          <button id="liveBtn" class="btn live" data-tip="Jump to the live state of the current season"><i class="live-dot"></i>Live</button>
+        </div>
+        <label class="sims">
+          <span>Simulations</span>
+          <select id="sims">
+            <option value="2000">2,000</option>
+            <option value="5000">5,000</option>
+            <option value="10000" selected>10,000</option>
+            <option value="25000">25,000</option>
+          </select>
+        </label>
+        <button id="aboutBtn" class="btn ghost" aria-haspopup="dialog">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5" /><path d="M10 9v5M10 6.2v.1" /></svg>
+          How it works
+        </button>
+        <button id="refresh" class="btn ghost" data-tip="Fetch fresh scores, betting lines and forecasts">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 1 1-1.8-4.3M16 3v4h-4" /></svg>
+          Refresh data
+        </button>
+        <button id="rerun" class="btn primary">Re-run</button>
+      </div>
+    </header>
+    <p class="status" id="status" role="status" aria-live="polite"></p>
+
+    <section class="replay-bar" id="replayBar" hidden aria-label="Replay mode">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10a7 7 0 1 0 2-4.9M3 3v4h4" /><path d="M10 6v4l3 2" /></svg>
+      <p id="replayText"></p>
+      <label class="toggle">
+        <input type="checkbox" role="switch" id="hindsight">
+        <span class="track" aria-hidden="true"></span>
+        <span class="lbl">Show actual results</span>
+      </label>
+      <button id="backLive" class="btn ghost small">Back to live</button>
+    </section>
+
+    <section class="card settings" aria-label="Model settings">
+      <label class="toggle">
+        <input type="checkbox" role="switch" id="useWeather" checked>
+        <span class="track" aria-hidden="true"></span>
+        <span class="lbl">Offense/defense + weather model</span>
+        <span class="info" tabindex="0" data-tip="On: games without a betting line use offense and defense ratings, adjusted for home field and the weather (wind hurts pass-heavy offenses, cold, rain and snow). Off: those games use Elo ratings.">i</span>
+      </label>
+      <label class="toggle">
+        <input type="checkbox" role="switch" id="useSpreads" checked>
+        <span class="track" aria-hidden="true"></span>
+        <span class="lbl">Use betting lines</span>
+        <span class="info" tabindex="0" data-tip="DraftKings point spreads via ESPN, usually posted for this week and next. Lines already include home field and the forecast.">i</span>
+      </label>
+      <label class="range">
+        <span class="lbl">Home-field advantage <output id="hfaOut">1.7</output> pts
+          <span class="info" tabindex="0" data-tip="Points added to the home team in model and Elo games. Neutral-site games get none.">i</span></span>
+        <input type="range" id="hfa" min="0" max="4" step="0.1" value="1.7">
+      </label>
+      <label class="range">
+        <span class="lbl">Team-strength noise <output id="noiseOut">1.6</output> pts
+          <span class="info" tabindex="0" data-tip="Each simulated season shifts every team's strength by a random amount with this standard deviation, because nobody knows exactly how good a team is. Higher values pull odds toward 50%.">i</span></span>
+        <input type="range" id="noise" min="0" max="4" step="0.1" value="1.6">
+      </label>
+    </section>
+
+    <div class="layout">
+      <main class="tables" id="tables">
+        <section class="card scorecard" id="scorecard" hidden aria-label="How the odds did"></section>
+        <section class="card conf">
+          <div class="card-head">
+            <h2>AFC</h2>
+            <div class="legend" aria-label="Seed bar legend">
+              <span><i class="sw seg-bye"></i>#1 seed</span>
+              <span><i class="sw seg-div"></i>Seeds 2–4</span>
+              <span><i class="sw seg-wc"></i>Seeds 5–7</span>
+              <span><i class="sw seg-out"></i>Out</span>
+            </div>
+          </div>
+          <div class="table-wrap"><table id="table-AFC" class="odds"></table></div>
+        </section>
+        <section class="card conf">
+          <div class="card-head">
+            <h2>NFC</h2>
+            <div class="legend" aria-hidden="true">
+              <span><i class="sw seg-bye"></i>#1 seed</span>
+              <span><i class="sw seg-div"></i>Seeds 2–4</span>
+              <span><i class="sw seg-wc"></i>Seeds 5–7</span>
+              <span><i class="sw seg-out"></i>Out</span>
+            </div>
+          </div>
+          <div class="table-wrap"><table id="table-NFC" class="odds"></table></div>
+        </section>
+      </main>
+
+      <aside class="card games-panel" aria-label="What-if game picker">
+        <div class="panel-head">
+          <div>
+            <h2>What if…</h2>
+            <p class="sub">Click a team to lock in a win. Odds update automatically.</p>
+          </div>
+          <button id="clearPicks" class="btn ghost small" disabled>Clear picks</button>
+        </div>
+        <div class="tabs" role="tablist" id="weekTabs" aria-label="Week"></div>
+        <div class="games" id="games" role="tabpanel"></div>
+      </aside>
+    </div>
+
+    <footer>
+      Odds come from a Monte Carlo simulation of the rest of the regular season with the official NFL seeding and tiebreaker rules
+      (the points-ranking and net-touchdown steps are skipped). Data: ESPN and Open-Meteo. Team names and logos are trademarks of their owners.
+    </footer>
+  </div>
+
+  <dialog id="about" class="about" aria-labelledby="aboutTitle">
+    <div class="about-shell">
+      <header class="about-head">
+        <div>
+          <h2 id="aboutTitle">How it works</h2>
+          <p class="sub">Methodology, data pipeline and model parameters. The numbers shown are the live values from the running server.</p>
+        </div>
+        <button id="aboutClose" class="btn ghost small" aria-label="Close">✕</button>
+      </header>
+      <div class="about-main">
+        <nav class="about-tabs" id="aboutTabs" role="tablist" aria-orientation="vertical" aria-label="Topics">
+          <button role="tab" id="tab-overview" aria-controls="p-overview" aria-selected="true">Overview</button>
+          <button role="tab" id="tab-data" aria-controls="p-data" aria-selected="false" tabindex="-1">Data pipeline</button>
+          <button role="tab" id="tab-models" aria-controls="p-models" aria-selected="false" tabindex="-1">Game models</button>
+          <button role="tab" id="tab-sim" aria-controls="p-sim" aria-selected="false" tabindex="-1">Simulation</button>
+          <button role="tab" id="tab-noise" aria-controls="p-noise" aria-selected="false" tabindex="-1">Random noise</button>
+          <button role="tab" id="tab-weather" aria-controls="p-weather" aria-selected="false" tabindex="-1">Weather</button>
+          <button role="tab" id="tab-hfa" aria-controls="p-hfa" aria-selected="false" tabindex="-1">Home field</button>
+          <button role="tab" id="tab-tb" aria-controls="p-tb" aria-selected="false" tabindex="-1">Tiebreakers</button>
+          <button role="tab" id="tab-replay" aria-controls="p-replay" aria-selected="false" tabindex="-1">Replay &amp; scoring</button>
+          <button role="tab" id="tab-limits" aria-controls="p-limits" aria-selected="false" tabindex="-1">Limitations</button>
+        </nav>
+        <div class="about-body" id="aboutBody">
+
+          <section role="tabpanel" id="p-overview" aria-labelledby="tab-overview">
+            <h3>What this computes</h3>
+            <p>For every team, the probability of making the playoffs given the results so far and the games left:
+              <code>P(seed ≤ 7 | completed games, remaining schedule)</code>. There is no closed form (tiebreakers make the
+              outcome a messy function of every game), so it is estimated by Monte Carlo: simulate the rest of the regular season
+              <em>N</em> times, seed each simulated final standings with the official NFL rules, and count.</p>
+            <div class="stats">
+              <div><b id="live-sims">–</b><span>simulated seasons</span></div>
+              <div><b><span id="live-secs">–</span> s</b><span>run time (<span id="live-per">–</span> ms / season)</span></div>
+              <div><b id="live-games">–</b><span>remaining games</span></div>
+              <div><b>±<span id="live-ci">–</span> pp</b><span>95% MC error at p = 50%</span></div>
+            </div>
+            <p class="small">Remaining games by win-probability source: <b id="live-spread">–</b> betting line ·
+              <b id="live-model">–</b> off/def + weather model · <b id="live-elo">–</b> Elo. League mean
+              <b id="live-mu">–</b> pts per team-game. Locked picks: <b id="live-picks">0</b>. Data fetched <span id="live-loaded">–</span>.</p>
+
+            <h3>Pipeline</h3>
+            <ol class="flow">
+              <li><b>Ingest</b><span>ESPN scoreboard (272 games, lines), ESPN team stats, Open-Meteo forecast + ERA5 archive → JSON file cache</span></li>
+              <li><b>Ratings</b><span>Elo (prior season + current), ridge offense/defense ratings, pass rates, weather summaries</span></li>
+              <li><b>Game distributions</b><span>each remaining game → home margin ~ N(μ<sub>g</sub>, σ<sub>g</sub>²) from line, model or Elo</span></li>
+              <li><b>Monte Carlo</b><span>N × G margin matrix drawn with NumPy, with season-level team noise and in-season rating updates</span></li>
+              <li><b>Seeding</b><span>per-simulation tiebreaker engine (pure Python) → seeds 1–7 per conference</span></li>
+              <li><b>Aggregate &amp; serve</b><span>counts → probabilities → JSON API → this page</span></li>
+            </ol>
+
+            <h3>Outputs</h3>
+            <p>Per team: P(playoffs), P(division title), P(#1 seed), the full seed distribution P(seed = k), k = 1…7, and E[final wins].
+              The what-if panel conditions the simulation on chosen results (see <em>Simulation</em>).</p>
+
+            <h3>Stack &amp; API</h3>
+            <table class="kv">
+              <tr><td>Back end</td><td>Python 3.13 · Flask · NumPy. No database: a file cache in <code>data/</code>.</td></tr>
+              <tr><td>Front end</td><td>Vanilla JS + CSS, no build step.</td></tr>
+              <tr><td><code>POST /api/simulate</code></td><td><code>{sims, use_weather_model, use_spreads, hfa_pts, noise_sd, forced: {game_id: "home"|"away"}, season, as_of_week}</code> → teams, games, meta, hindsight</td></tr>
+              <tr><td><code>GET /api/seasons</code></td><td>Replayable seasons, the current season and its live week</td></tr>
+              <tr><td><code>GET /api/odds?sims=N</code></td><td>Same with default settings</td></tr>
+              <tr><td><code>POST /api/refresh</code></td><td>Bypass cache TTLs and re-ingest</td></tr>
+              <tr><td><code>GET /api/config</code></td><td>Model constants (the numbers on these pages)</td></tr>
+            </table>
+          </section>
+
+          <section role="tabpanel" id="p-data" aria-labelledby="tab-data" hidden>
+            <h3>Sources</h3>
+            <table class="grid">
+              <thead><tr><th>Source</th><th>Fields used</th><th>Cache</th></tr></thead>
+              <tbody>
+                <tr><td><b>ESPN scoreboard</b><br><code>site.api.espn.com/…/nfl/scoreboard?dates=Y&amp;seasontype=2&amp;week=w</code><br>
+                  <span data-cfg="espn.REGULAR_SEASON_WEEKS">18</span> weekly requests in parallel (6 threads)</td>
+                  <td>teams, scores, <code>status.type.completed</code>, <code>neutralSite</code>, <code>venue.indoor</code>,
+                    <code>timeValid</code>, <code>odds[0].spread</code> (home line, negative = home favored), <code>overUnder</code>, team colors and logos</td>
+                  <td>current season <span data-cfg="espn.CACHE_TTL_MIN">30</span> min; previous season permanent</td></tr>
+                <tr><td><b>ESPN core API</b><br>team season statistics</td>
+                  <td><code>passingAttempts</code>, <code>rushingAttempts</code> → pass rate</td><td>12 h</td></tr>
+                <tr><td><b>Open-Meteo forecast</b></td>
+                  <td>hourly <code>temperature_2m</code>, <code>wind_speed_10m</code>, <code>precipitation</code>, <code>snowfall</code>, 16 days</td><td>3 h per stadium</td></tr>
+                <tr><td><b>Open-Meteo archive</b> (ERA5 reanalysis)</td>
+                  <td>same variables for Dec 1 – Jan 20 over the last <span data-cfg="weather.CLIMATE_YEARS">5</span> seasons, filtered to Dec/Jan hours before caching</td><td>permanent</td></tr>
+                <tr><td><b>ESPN logos</b></td><td>96 px PNG, light and dark variants</td><td>permanent (served locally)</td></tr>
+              </tbody>
+            </table>
+
+            <h3>Normalized game record</h3>
+<pre class="code">Game(id, week, date [UTC], time_valid, home, away, completed,
+     home_score, away_score, neutral, indoor, venue,
+     spread_home, over_under, spread_text)</pre>
+            <p>A static dimension table (<code>teams.py</code>) holds conference, division, stadium latitude/longitude,
+              roof type (dome / retractable / open) and a warm-climate flag for all 32 teams.</p>
+
+            <h3>Engineering notes</h3>
+            <ul>
+              <li>HTTP calls retry up to 3 times with linear backoff; a failed weather or stats fetch degrades to "no adjustment" instead of failing the run.</li>
+              <li>The cache is plain JSON keyed by season or stadium. Finished seasons and climatology never expire; <b>Refresh data</b> bypasses every TTL.</li>
+              <li>Unscheduled kickoffs (<code>timeValid = false</code>) arrive as 05:00 UTC (midnight ET); for weather sampling they are mapped to 18:00 UTC (1 pm ET) on the same day.</li>
+              <li>Ratings are recomputed on each request (≈ 400 rows; milliseconds), so the slider settings and ratings always agree.</li>
+            </ul>
+          </section>
+
+          <section role="tabpanel" id="p-models" aria-labelledby="tab-models" hidden>
+            <h3>Per-game distribution</h3>
+            <p>Each remaining game <i>g</i> gets a normal distribution for the home margin, and a win probability from its CDF:</p>
+<pre class="eq">margin_g ~ N(μ_g, σ_g²)        P(home wins) = Φ(μ_g / σ_g)</pre>
+            <p>The source of μ<sub>g</sub> follows a fixed priority: <b>1.</b> betting line if posted (and enabled), <b>2.</b> offense/defense
+              + weather model (toggle on), <b>3.</b> Elo. σ<sub>g</sub> = <span data-cfg="weather.BASE_SD">13.5</span> points, the long-run
+              standard deviation of NFL results around the closing spread, except in heavy precipitation (see <em>Weather</em>).</p>
+
+            <h3>1 · Betting line</h3>
+<pre class="eq">μ_g = −spread_home</pre>
+            <p>The market already prices injuries, rest, travel, weather and home field, so no further adjustments are applied.</p>
+
+            <h3>2 · Elo</h3>
+<pre class="eq">E_home = 1 / (1 + 10^(−(R_h − R_a + 25·h) / 400))
+R      ← R ± K · M · (S − E_home)            K = <span data-cfg="ratings.ELO_K">20</span>
+M      = ln(|PD| + 1) · 2.2 / (0.001 · ΔR_winner + 2.2)
+μ_g    = (R_h − R_a) / <span data-cfg="ratings.ELO_PER_POINT">25</span> + h</pre>
+            <p>Ratings start at <span data-cfg="ratings.ELO_MEAN">1500</span>, run through last season, regress
+              <span data-cfg="ratings.ELO_REGRESS">0.333</span> of the way to the mean, then run through this season's results.
+              <i>M</i> is FiveThirtyEight's margin-of-victory multiplier; its denominator damps the autocorrelation that comes from
+              favorites winning by more.</p>
+
+            <h3>3 · Offense/defense ratings (ridge regression)</h3>
+<pre class="eq">points_{i vs j} = μ + o_i − d_j ± h/2 + ε          (2 rows per game, 64 coefficients)
+β̂ = argmin ‖y − μ − Xβ‖² + λ‖β‖²  =  (XᵀX + λI)⁻¹ Xᵀ(y − ȳ)        λ = <span data-cfg="ratings.RIDGE_LAMBDA">5</span></pre>
+            <p>The penalty is equivalent to a Gaussian prior β ~ N(0, σ²<sub>ε</sub>/λ). λ ≈ σ²<sub>ε</sub>/σ²<sub>β</sub> ≈ 90 / 16
+              (residual variance of team points over the spread of true team ratings), which shrinks small-sample ratings toward average.</p>
+<pre class="eq">P_home = μ + o_h − d_a + h/2 − w_h        P_away = μ + o_a − d_h − h/2 − w_a
+μ_g    = P_home − P_away</pre>
+            <p><i>w</i> is each offense's expected weather penalty (see <em>Weather</em>). The model separates offense from defense, which
+              the weather interaction needs (wind hurts pass-heavy <em>offenses</em>). Elo carries information from last season; the ridge
+              fit uses only this season.</p>
+          </section>
+
+          <section role="tabpanel" id="p-sim" aria-labelledby="tab-sim" hidden>
+            <h3>Algorithm</h3>
+<pre class="code">s ~ N(0, σ_n²)                       # (N, 32) season-level team shifts
+for g in remaining games, by kickoff:
+    m = μ_g + s[:, home] − s[:, away]    # (N,) vectorized
+    x ~ N(m, σ_g²)
+    if g locked:  x = ±|x|               # reflected normal keeps margin sizes realistic
+    margin = round(x)                    # 0 → tie with prob <span data-cfg="simulate.TIE_SHARE_OF_ZERO">0.1</span>, else ±1
+    s[:, home] += k·(margin − m)         # in-season update, k = <span data-cfg="simulate.HOT_K">0.04</span>
+    s[:, away] −= k·(margin − m)
+for i in 1..N:                            # pure Python
+    standings = completed games ∪ margins[i]
+    seeds = seed(standings)               # full tiebreaker procedure
+    counts += seeds</pre>
+            <ul>
+              <li><b>Margins, not just winners.</b> The net-points tiebreakers need point differentials, so the draw is the margin itself; the sign gives the winner.</li>
+              <li><b>Ties.</b> Draws that round to 0 stay ties with probability <span data-cfg="simulate.TIE_SHARE_OF_ZERO">0.1</span>, about 0.3% of games, or roughly one tie per season, close to the NFL's recent rate.</li>
+              <li><b>Conditioning.</b> Locking a game conditions every simulated season on that result. Reflecting the draw (|x|) rather than redrawing keeps the margin's shape for tiebreakers.</li>
+              <li><b>Cost.</b> Drawing the N × G matrix takes milliseconds. The tiebreaker engine runs once per season and dominates the run time.</li>
+            </ul>
+            <h3>Monte Carlo error</h3>
+<pre class="eq">SE(p̂) = √(p(1 − p) / N)        95% half-width at p = 0.5 and N = 10,000: ±0.98 pp</pre>
+            <p>A displayed 0% or 100% means "never or always in N simulated seasons", not mathematically eliminated or clinched.
+              Odds are a sample estimate, so consecutive runs differ by about the half-width above (the change arrows reflect this too).</p>
+            <h3>Randomness</h3>
+            <p>NumPy <code>default_rng</code> (PCG64) for draws, Python's <code>random</code> for coin tosses. The API accepts an optional
+              seed internally (used by the tests); requests from the page use fresh entropy.</p>
+          </section>
+
+          <section role="tabpanel" id="p-noise" aria-labelledby="tab-noise" hidden>
+            <h3>Two layers of randomness</h3>
+            <table class="kv">
+              <tr><td>Game level</td><td>σ<sub>g</sub> ≈ <span data-cfg="weather.BASE_SD">13.5</span> pts: irreducible game-to-game variance around the expected margin.</td></tr>
+              <tr><td>Season level</td><td>s<sub>t</sub> ~ N(0, σ<sub>n</sub>²) per team per simulated season, added to every remaining game: our uncertainty about each team's true strength.</td></tr>
+            </table>
+
+            <h3>Why per-game noise on p would do nothing</h3>
+            <p>If a game's win probability is jittered as p̃ with E[p̃] = p, the outcome is still Bernoulli(p) marginally, so independent
+              per-game noise cannot change any result. Only noise that is <em>shared</em> across a team's games changes the distribution
+              of season outcomes, which is why the noise is drawn once per team per simulated season.</p>
+
+            <h3>Effect</h3>
+<pre class="eq">μ'_g = μ_g + s_home − s_away
+single game:  P(home) = Φ(μ_g / √(σ_g² + 2σ_n²))</pre>
+            <p>Each single game moves slightly toward 50%, and a team's games become positively correlated, which fattens the tails
+              of its win total. Teams near the edges (95%, 5%) move toward the middle. This is a predictive (Bayesian) treatment rather
+              than plugging in point estimates.</p>
+            <p>Default σ<sub>n</sub> = <span data-cfg="simulate.DEFAULT_NOISE">1.6</span> pts (≈ 40 Elo). For scale, a naive posterior SD
+              for a rating after 12 games (game SD 13.5, prior SD ≈ 5 pts) is about 3 pts. The default is lower because the in-season
+              updates below add their own spread and the nearest games use betting lines. Raise it for more conservative odds.</p>
+
+            <h3>In-season updates</h3>
+            <p>On top of that, after every simulated game both teams' shifts move by k · (margin − expected), with k =
+              <span data-cfg="simulate.HOT_K">0.04</span> (an Elo-style update in points: a 10-point surprise moves the rating 0.4 pts). A team that
+              over-performs in Week 15 of one simulated season is a bit stronger for Week 16 of that same season.</p>
+            <p>Both mechanisms apply to every game, including games with a betting line.</p>
+          </section>
+
+          <section role="tabpanel" id="p-weather" aria-labelledby="tab-weather" hidden>
+            <h3>Scope</h3>
+            <p>Only for model-source games with the weather toggle on. Betting lines already price the forecast. Indoor venues (domes,
+              retractable roofs, ESPN <code>venue.indoor</code>) and neutral sites get no adjustment.</p>
+
+            <h3>Sampling</h3>
+            <ul>
+              <li><b>Forecast</b> when kickoff is ≤ <span data-cfg="weather.FORECAST_DAYS">10</span> days away: the
+                <span data-cfg="weather.GAME_HOURS">3</span> hourly values from kickoff.</li>
+              <li><b>Climatology</b> otherwise: the same kickoff hours, ±<span data-cfg="weather.CLIMATE_WINDOW_DAYS">10</span> days around the
+                calendar date, over the last <span data-cfg="weather.CLIMATE_YEARS">5</span> seasons (≈ 315 hourly samples).</li>
+            </ul>
+            <p>Effects are computed per sampled hour and then averaged: <code>E[f(weather)]</code>, not <code>f(E[weather])</code>. The
+              effects have thresholds (convex), so averaging the weather first would hide risk; a 20% chance of 25 mph wind still costs points
+              even when the average wind is 9 mph.</p>
+
+            <h3>Effects (points per offense)</h3>
+            <table class="grid">
+              <thead><tr><th>Effect</th><th>Formula</th></tr></thead>
+              <tbody>
+                <tr><td>Wind</td><td><span data-cfg="weather.WIND_PTS_PER_MPH">0.25</span> × max(0, wind − <span data-cfg="weather.WIND_THRESHOLD_MPH">15</span> mph) × pass rate / league pass rate</td></tr>
+                <tr><td>Cold</td><td><span data-cfg="weather.COLD_PTS_PER_DEG">0.05</span> × max(0, <span data-cfg="weather.COLD_THRESHOLD_F">32</span>°F − temperature)</td></tr>
+                <tr><td>Warm/dome team in the cold</td><td><span data-cfg="weather.WARM_TEAM_COLD_PTS">0.75</span> × P(temperature &lt; <span data-cfg="weather.WARM_TEAM_COLD_F">40</span>°F)</td></tr>
+                <tr><td>Heavy rain or snow</td><td><span data-cfg="weather.PRECIP_PTS">1.5</span> × P(precip &gt; <span data-cfg="weather.HEAVY_PRECIP_MM_H">2</span> mm/h or snow &gt; <span data-cfg="weather.HEAVY_SNOW_CM_H">0.1</span> cm/h)</td></tr>
+                <tr><td>Margin SD</td><td>σ<sub>g</sub> = <span data-cfg="weather.BASE_SD">13.5</span> + (<span data-cfg="weather.PRECIP_SD">14.5</span> − <span data-cfg="weather.BASE_SD">13.5</span>) × P(heavy precip)</td></tr>
+              </tbody>
+            </table>
+
+            <h3>What actually moves a win probability</h3>
+            <p>Cold and precipitation penalties hit both offenses equally, so they lower the projected total but not the margin. Weather
+              changes who wins only through (a) the wind penalty's dependence on pass rate, (b) the warm-team penalty, and (c) a larger
+              σ<sub>g</sub>, which pulls the game toward 50% and helps the underdog.</p>
+            <p class="small">The coefficients are priors set from the range of published NFL weather research, not fitted to this data.
+              They are named constants in <code>nfl_odds/weather.py</code>.</p>
+          </section>
+
+          <section role="tabpanel" id="p-hfa" aria-labelledby="tab-hfa" hidden>
+            <h3>One league-wide parameter</h3>
+            <p>Home-field advantage <i>h</i> is in points; default <span data-cfg="simulate.DEFAULT_HFA">1.7</span>, adjustable 0–4. It was
+              about 3 points in the 2000s and has been about 1.5–2 points since 2020.</p>
+            <h3>Used the same way in fitting and prediction</h3>
+            <ul>
+              <li><b>Elo:</b> 25·h Elo points in the expected score, both when updating ratings from past games and when predicting.</li>
+              <li><b>Ridge:</b> a fixed ±h/2 offset on each team's points (an offset, not a fitted coefficient). Changing h refits the
+                ratings: a team that won mostly at home gets less credit.</li>
+              <li><b>Neutral sites</b> (ESPN <code>neutralSite</code>, e.g. international games): h = 0.</li>
+              <li><b>Betting lines:</b> unchanged, since the market already includes home field.</li>
+            </ul>
+            <h3>Why not per team</h3>
+            <p>With 8–9 home games and a 13.5-point game SD, one season's home-minus-away estimate for a single team has a standard error of
+              about 13.5 · √(2/8.5) ≈ 6.5 points, and still about 2 points over ten seasons. That is as large as the effect itself, so
+              team-specific values would mostly add noise.</p>
+          </section>
+
+          <section role="tabpanel" id="p-tb" aria-labelledby="tab-tb" hidden>
+            <h3>Seeding</h3>
+            <ol>
+              <li>Division winner: best record in each division; ties use the division procedure.</li>
+              <li>Seeds 1–4: the four division winners ordered by record; ties use the wild-card procedure.</li>
+              <li>Seeds 5–7: picked one at a time from all other conference teams with the wild-card procedure, repeating it for each slot.</li>
+            </ol>
+            <h3>Procedures implemented</h3>
+            <table class="grid">
+              <thead><tr><th>Division (2+ clubs)</th><th>Wild card, 2 clubs</th><th>Wild card, 3+ clubs</th></tr></thead>
+              <tbody><tr>
+                <td><ol><li>Head-to-head</li><li>Division record</li><li>Common games</li><li>Conference record</li><li>Strength of victory</li>
+                  <li>Strength of schedule</li><li>Net points, common games</li><li>Net points, all games</li><li>Coin toss</li></ol></td>
+                <td><ol><li>Head-to-head</li><li>Conference record</li><li>Common games (min. 4)</li><li>Strength of victory</li>
+                  <li>Strength of schedule</li><li>Net points, conference games</li><li>Net points, all games</li><li>Coin toss</li></ol></td>
+                <td><ol start="0"><li>Keep only the top club per division</li><li>Head-to-head sweep</li><li>Conference record</li>
+                  <li>Common games (min. 4)</li><li>Strength of victory</li><li>Strength of schedule</li><li>Net points, conference games</li>
+                  <li>Net points, all games</li><li>Coin toss</li></ol></td>
+              </tr></tbody>
+            </table>
+            <ul>
+              <li><b>Restart rule:</b> whenever a step eliminates some clubs but leaves more than one, the procedure restarts at step 1
+                with the remaining clubs (in the two-club format if two remain).</li>
+              <li><b>Skipped:</b> the "combined ranking in points scored and allowed" steps and net touchdowns. They almost never decide a tie and need points scored and allowed separately rather than margins.</li>
+              <li><b>Tested</b> with hand-built scenarios where skipping a rule (the restart, the division cut, the 4-game minimum) gives a different answer.</li>
+            </ul>
+          </section>
+
+          <section role="tabpanel" id="p-replay" aria-labelledby="tab-replay" hidden>
+            <h3>Replaying a past week</h3>
+            <p>Choosing a season and week recomputes the odds <em>as of the start of that week</em>: games before week W are
+              results, everything from week W on is simulated. Any season since <span data-cfg="espn.FIRST_SEASON">2021</span>
+              (the 17-game era) can be replayed. The goal is no look-ahead: only information available at that moment is used.</p>
+            <table class="grid">
+              <thead><tr><th>Input</th><th>In a replay at week W</th></tr></thead>
+              <tbody>
+                <tr><td>Results</td><td>only games in weeks &lt; W</td></tr>
+                <tr><td>Ratings</td><td>Elo and the ridge fit see only those games (plus last season)</td></tr>
+                <tr><td>Betting lines</td><td><b>opening</b> lines for week-W games only (ESPN core API <code>homeTeamOdds.open.pointSpread</code>).
+                  Later weeks use the model, as they would have then.</td></tr>
+                <tr><td>Weather</td><td>games within <span data-cfg="weather.FORECAST_DAYS">10</span> days use the <b>observed</b> weather
+                  (ERA5) as a stand-in for the forecast; later games use typical weather from the seasons <em>before</em></td></tr>
+                <tr><td>Pass rates</td><td>full-season value (a small leak; pass rate is a stable team trait)</td></tr>
+              </tbody>
+            </table>
+            <p class="small">Observed weather is a perfect forecast, a slight advantage over what a forecaster had. A replay of
+              the current season from its live week onward is the same as live mode.</p>
+
+            <h3>Carrying ratings across seasons</h3>
+            <p>The ridge fit includes last season's games at weight <span data-cfg="ratings.PRIOR_WEIGHT">0.333</span> (rows scaled by
+              √w), which mirrors Elo's <span data-cfg="ratings.ELO_REGRESS">0.333</span> regression to the mean. Without it, early-week
+              replays would start every team at an offense/defense rating of zero.</p>
+
+            <h3>Scorecard</h3>
+            <p>With <b>Show actual results</b> on, the predicted probabilities are scored against the real final seeds over all
+              32 teams:</p>
+<pre class="eq">Brier    = (1/32) Σ (p_t − y_t)²
+log loss = −(1/32) Σ [ y_t ln p_t + (1 − y_t) ln(1 − p_t) ]      (p clipped to [0.001, 0.999])
+skill    = 1 − Brier / Brier_baseline</pre>
+            <p>Two baselines: a coin flip (p = 0.5; Brier 0.25) and the base rate (14/32 make the playoffs, 8/32 win a division,
+              2/32 get the bye), which is the score of an informed "know nothing about the teams" forecast. Lower is better for both
+              metrics. The actual seeds are computed with the same tiebreaker engine as the simulation.</p>
+            <p class="small">A single season is only 32 outcomes per metric, so the score is noisy. Comparing several replay weeks
+              shows the expected pattern: the score improves as the season goes on.</p>
+          </section>
+
+          <section role="tabpanel" id="p-limits" aria-labelledby="tab-limits" hidden>
+            <h3>Known limitations</h3>
+            <ul>
+              <li><b>No roster information.</b> Ratings don't know about injuries, quarterback changes or teams resting starters in Week 18. Betting lines capture these, but only for the next one or two weeks.</li>
+              <li><b>Ratings windows differ.</b> Off/def ratings use only this season; Elo carries last season forward.</li>
+              <li><b>Weather in past games</b> is not adjusted for when fitting ratings.</li>
+              <li><b>Weather coefficients are priors</b>, not fitted. The natural next step is a backtest on past seasons (Brier score / log loss of weekly playoff probabilities) and fitting the coefficients there.</li>
+              <li><b>Normal margins.</b> Real NFL margins cluster on 3 and 7. This only affects the net-points tiebreakers.</li>
+              <li><b>Tiebreakers:</b> combined-ranking and net-touchdown steps are skipped.</li>
+              <li><b>0% / 100%</b> are Monte Carlo statements, not mathematical elimination or clinching.</li>
+              <li><b>Neutral-site weather</b> is not modeled (no venue coordinates).</li>
+              <li><b>Single process.</b> Seeding runs serially in Python; the next step for speed would be multiprocessing or a Numba port of the tiebreaker engine.</li>
+            </ul>
+          </section>
+
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="tooltip" role="tooltip" hidden></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
