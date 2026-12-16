@@ -100,6 +100,55 @@ function logo(abbr, cls = "logo") {
     `onerror="this.parentNode.outerHTML='${chip.replace(/'/g, "&#39;").replace(/"/g, "&quot;")}'"></picture>`;
 }
 
+// ---------------------------------------------------------------- loading animation
+/** A football kicked end over end through the uprights (pure CSS animation). */
+const PITCH_HTML = `<div class="pitch">
+  <div class="turf"></div>
+  <svg class="post" viewBox="0 0 34 92"><path d="M17 92V52M3 52H31M3 52V2M31 52V2"/></svg>
+  <div class="shadow-x"><div class="shadow"></div></div>
+  <div class="fly"><div class="arc"><svg class="ball" viewBox="0 0 40 26">
+    <path d="M2 13C8 1.5 32 1.5 38 13C32 24.5 8 24.5 2 13Z" fill="#8a4b24" stroke="#5c3116" stroke-width="1.5"/>
+    <path d="M8 7.5C6.6 11 6.6 15 8 18.5M32 7.5C33.4 11 33.4 15 32 18.5" stroke="#fff" stroke-width="1.5" fill="none"/>
+    <path d="M13 13H27M15 10.5V15.5M18 10.5V15.5M21 10.5V15.5M24 10.5V15.5" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/>
+  </svg></div></div>
+</div>`;
+const loader = { show: null, tick: null, t0: 0 };
+
+function showLoader(sims) {
+  clearTimeout(loader.show);
+  clearInterval(loader.tick);
+  loader.t0 = performance.now();
+  $("loaderAnim").innerHTML ||= PITCH_HTML;
+  setLoaderText(sims);
+  $("loaderTime").textContent = "";
+  // a first load shows at once; a quick re-run only if it takes long enough to notice
+  loader.show = setTimeout(() => { $("loader").hidden = false; }, state.result ? 250 : 0);
+  loader.tick = setInterval(() => {
+    const secs = Math.round((performance.now() - loader.t0) / 1000);
+    if (secs >= 3) setLoaderText(sims, true);
+    $("loaderTime").textContent = secs >= 2 ? `${secs} s` : "";
+  }, 500);
+}
+
+function setLoaderText(sims, slow = false) {
+  const season = state.season ?? "";
+  if (slow) {
+    $("loaderTitle").textContent = `Loading the ${season} season`;
+    $("loaderSub").textContent = "Fetching scores, betting lines and stadium weather from ESPN and Open-Meteo. " +
+      "The first load can take up to a minute; after that it is cached.";
+  } else {
+    $("loaderTitle").textContent = `Simulating ${sims.toLocaleString()} seasons`;
+    $("loaderSub").textContent = "Playing out every remaining game and applying the NFL tiebreakers.";
+  }
+}
+
+function hideLoader() {
+  clearTimeout(loader.show);
+  clearInterval(loader.tick);
+  $("loader").hidden = true;
+  $("tables").classList.remove("first-load");
+}
+
 // ---------------------------------------------------------------- running
 function body(sims) {
   return {
@@ -120,6 +169,7 @@ async function run(sims) {
   state.controller = controller;
   setStatus(`Simulating ${sims.toLocaleString()} seasons…`, true);
   $("tables").classList.add("busy");
+  showLoader(sims);
   const slow = setTimeout(() => {
     if (state.controller === controller)
       setStatus(`Loading the ${state.season ?? ""} season from ESPN. The first time takes up to a minute; after that it is cached…`, true);
@@ -148,6 +198,7 @@ async function run(sims) {
     if (state.controller === controller) {
       state.controller = null;
       $("tables").classList.remove("busy");
+      hideLoader();
     }
   }
 }
@@ -706,7 +757,7 @@ function drawTraj() {
     (trajLimit() !== Infinity ? "Later weeks are hidden in this replay: turn on <b>Show actual results</b> to see the rest of the season. " : "") +
     "Click a week to replay from it.";
 
-  const W = 760, H = 300, m = { l: 44, r: 118, t: 14, b: 34 };
+  const W = 760, H = 300, m = { l: 44, r: 118, t: 22, b: 34 };
   const n = trajSlots(pts);
   const iw = W - m.l - m.r, ih = H - m.t - m.b;
   const x = (i) => m.l + (n <= 1 ? iw / 2 : (i / (n - 1)) * iw);
@@ -727,8 +778,8 @@ function drawTraj() {
   const vw = viewedWeek();
   const vi = pts.findIndex((p) => !p.final && p.week === vw);
   if (vi >= 0) {
-    svg += `<g class="ref"><line x1="${x(vi)}" x2="${x(vi)}" y1="${m.t}" y2="${m.t + ih}"/>` +
-      `<text x="${vi === pts.length - 1 ? x(vi) - 5 : x(vi) + 5}" y="${m.t + 10}" text-anchor="${vi === pts.length - 1 ? "end" : "start"}">` +
+    svg += `<g class="ref"><line x1="${x(vi)}" x2="${x(vi)}" y1="${m.t + 2}" y2="${m.t + ih}"/>` +
+      `<text x="${x(vi)}" y="${m.t - 4}" text-anchor="middle">` +
       `${state.asOf === null ? "Now" : "Viewing"}</text></g>`;
   }
 
@@ -760,7 +811,7 @@ function drawTraj() {
   }
   svg += `</svg>`;
   const chart = $("trajChart");
-  chart.innerHTML = svg;
+  chart.innerHTML = !pts.length && (!d || d.status === "running") ? `<div class="traj-loading">${PITCH_HTML}</div>` : svg;
   chart.tabIndex = pts.length ? 0 : -1;
   if (traj.idx !== null && traj.idx < pts.length) showTrajPoint(traj.idx); else hideTrajPoint();
   if ($("trajTable").checked) drawTrajTable();

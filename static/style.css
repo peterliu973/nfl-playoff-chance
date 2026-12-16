@@ -129,8 +129,8 @@ select {
 
 /* ---------------------------------------------------------------- layout */
 .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
-.tables { display: flex; flex-direction: column; gap: 20px; min-width: 0; transition: opacity 0.15s; }
-.tables.busy { opacity: 0.6; }
+.tables { display: flex; flex-direction: column; gap: 20px; min-width: 0; position: relative; }
+.tables.first-load { min-height: 460px; }
 @media (min-width: 1200px) {
   .layout { grid-template-columns: minmax(0, 1fr) 400px; align-items: start; }
   .games-panel { position: sticky; top: 16px; max-height: calc(100vh - 32px); }
@@ -398,7 +398,7 @@ dialog.team-dlg { width: min(860px, 94vw); height: fit-content; max-height: 92vh
   border: 2px solid var(--line); border-top-color: var(--accent); animation: spin 0.8s linear infinite; vertical-align: -1px;
 }
 .traj-chart { overflow-x: auto; }
-.traj-chart svg { display: block; width: 100%; min-width: 560px; height: auto; overflow: visible; }
+.traj-chart > svg { display: block; width: 100%; min-width: 560px; height: auto; overflow: visible; }
 .traj-chart:focus-visible { outline: none; box-shadow: var(--focus); border-radius: 8px; }
 .traj-chart .grid line { stroke: var(--grid); stroke-width: 1; }
 .traj-chart .axis text { fill: var(--text-2); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -428,3 +428,60 @@ dialog.team-dlg { width: min(860px, 94vw); height: fit-content; max-height: 92vh
 .traj-table tr.cur td { background: var(--accent-wash); }
 .traj-note { margin: 10px 0 0; font-size: 12.5px; color: var(--text-2); line-height: 1.5; }
 .small-switch { font-size: 13px; color: var(--text-2); }
+
+/* ---------------------------------------------------------------- loading animation (kick through the uprights) */
+.loader {
+  position: absolute; inset: -6px; z-index: 6; display: flex; justify-content: center; align-items: flex-start;
+  background: color-mix(in srgb, var(--page) 62%, transparent); backdrop-filter: blur(1.5px); border-radius: var(--r);
+  animation: fade-in 0.2s ease-out;
+}
+.loader-card {
+  position: sticky; top: max(24px, 22vh); margin-top: 48px; width: min(380px, calc(100% - 32px));
+  background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 18px 48px rgba(16, 24, 40, 0.18);
+  padding: 18px 22px 16px; text-align: center;
+}
+.loader-title { margin: 6px 0 4px; font-weight: 650; font-size: 15px; color: var(--text); }
+.loader-sub { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-2); }
+.loader-time { margin: 8px 0 0; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; min-height: 1em; }
+.loader[hidden] { display: none; }
+@keyframes fade-in { from { opacity: 0; } }
+
+.pitch { --turf-a: #3f9b57; --turf-b: #378c4d; --post: #e2b42c; position: relative; width: 260px; height: 122px; margin: 0 auto; }
+@media (prefers-color-scheme: dark) { .pitch { --turf-a: #2c7440; --turf-b: #266638; --post: #d6a92a; } }
+.pitch .turf {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 26px; border-radius: 7px;
+  background:
+    repeating-linear-gradient(90deg, transparent 0 24px, rgba(255, 255, 255, 0.75) 24px 26px),
+    repeating-linear-gradient(90deg, var(--turf-a) 0 52px, var(--turf-b) 52px 104px);
+}
+.pitch .post { position: absolute; right: 14px; bottom: 16px; width: 34px; height: 92px; overflow: visible; }
+.pitch .post path { fill: none; stroke: var(--post); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+.pitch .fly { position: absolute; left: 14px; bottom: 14px; width: 30px; height: 20px; animation: kick-x 1.8s linear infinite; }
+.pitch .arc { width: 100%; height: 100%; animation: kick-y 1.8s infinite; }
+.pitch .ball { display: block; width: 100%; height: 100%; animation: spin-ball 0.45s linear infinite; }
+.pitch .shadow-x { position: absolute; left: 14px; bottom: 9px; width: 30px; height: 7px; animation: kick-x 1.8s linear infinite; }
+.pitch .shadow { width: 100%; height: 100%; border-radius: 50%; background: rgba(0, 0, 0, 0.28); animation: kick-shadow 1.8s infinite; }
+@keyframes kick-x {
+  0% { transform: translateX(0); opacity: 0; }
+  6% { opacity: 1; }
+  88% { opacity: 1; }
+  100% { transform: translateX(198px); opacity: 0; }
+}
+@keyframes kick-y {
+  0% { transform: translateY(0) scale(1); animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
+  52% { transform: translateY(-76px) scale(0.86); animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.4); }
+  100% { transform: translateY(-44px) scale(0.72); }
+}
+@keyframes kick-shadow {
+  0% { transform: scale(1); opacity: 1; animation-timing-function: ease-out; }
+  52% { transform: scale(0.45); opacity: 0.45; animation-timing-function: ease-in; }
+  100% { transform: scale(0.55); opacity: 0.55; }
+}
+@keyframes spin-ball { to { transform: rotate(-360deg); } }
+.traj-loading { display: grid; place-items: center; min-height: 260px; }
+.traj-loading .pitch { transform: scale(0.85); }
+@media (prefers-reduced-motion: reduce) {
+  .pitch .fly, .pitch .arc, .pitch .ball, .pitch .shadow-x, .pitch .shadow, .loader { animation: none; }
+  .pitch .fly, .pitch .shadow-x { transform: translateX(96px); }
+  .pitch .arc { transform: translateY(-40px); }
+}

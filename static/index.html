@@ -90,7 +90,15 @@
     </section>
 
     <div class="layout">
-      <main class="tables" id="tables">
+      <main class="tables first-load" id="tables">
+        <div class="loader" id="loader" hidden>
+          <div class="loader-card" role="status" aria-live="polite">
+            <div class="loader-anim" id="loaderAnim" aria-hidden="true"></div>
+            <p class="loader-title" id="loaderTitle">Simulating seasons…</p>
+            <p class="loader-sub" id="loaderSub"></p>
+            <p class="loader-time" id="loaderTime" aria-hidden="true"></p>
+          </div>
+        </div>
         <section class="card scorecard" id="scorecard" hidden aria-label="How the odds did"></section>
         <section class="card conf">
           <div class="card-head">
