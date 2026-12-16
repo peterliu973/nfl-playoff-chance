@@ -7,8 +7,11 @@ Production (Render): gunicorn app:app -c gunicorn.conf.py   (one worker: caches 
 from __future__ import annotations
 
 import json
+import logging
 import os
+import sys
 import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
 
@@ -18,6 +21,11 @@ from nfl_odds import espn, simulate, weather
 from nfl_odds.teams import TEAMS
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
+logging.basicConfig(level=logging.INFO, stream=sys.stdout,                # Render shows stdout in its log
+                    format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("app")
+FORECAST_RETRY_SECONDS = 300            # while forecasts are failing
+FORECAST_REFRESH_SECONDS = 3600         # otherwise (forecast files are cached for 3 h)
 
 _data_lock = threading.Lock()
 _current: int | None = None
@@ -189,8 +197,9 @@ def seasons():
 
 def _constants(module) -> dict:
     """Upper-case numeric/string constants of a module, for the About dialog."""
-    return {k: v for k, v in vars(module).items()
-            if k.isupper() and isinstance(v, (int, float, str)) and not k.endswith("_URL")}
+    def plain(v):
+        return isinstance(v, (int, float, str)) or (isinstance(v, tuple) and all(isinstance(x, (int, float)) for x in v))
+    return {k: v for k, v in vars(module).items() if k.isupper() and plain(v) and not k.endswith("_URL")}
 
 
 @app.get("/api/config")
@@ -233,6 +242,27 @@ def refresh():
     return jsonify({"data_loaded": d.loaded_at, "season": d.year})
 
 
+def _live_weather_loop() -> None:
+    """Keep the live season's weather current: retry soon after a failed forecast fetch,
+    otherwise refresh hourly. Replays are unaffected (they use archived weather)."""
+    while True:
+        ok = weather.forecast_status["ok"]
+        time.sleep(FORECAST_REFRESH_SECONDS if ok else FORECAST_RETRY_SECONDS)
+        try:
+            cur = current_season()
+            with _data_lock:
+                d = _seasons.get(cur)
+            if d is None or d.live_week is None:
+                continue
+            wx = weather.game_weather(d.games, cur, current_season=cur)
+            with _data_lock:
+                d.weather = wx
+            fails = sum(1 for w in wx.values() if w.get("forecast_failed"))
+            log.info("live weather refreshed: %d games, %d without a forecast", len(wx), fails)
+        except Exception:                                  # never let the loop die
+            log.exception("live weather refresh failed")
+
+
 _bg_started = False
 
 
@@ -244,11 +274,25 @@ def start_background() -> None:
             return
         _bg_started = True
     threading.Thread(target=_background_prefetch, daemon=True, name="prefetch").start()
+    threading.Thread(target=_live_weather_loop, daemon=True, name="live-weather").start()
 
 
 @app.get("/healthz")
 def healthz():
     return "ok"                      # liveness only: must not touch ESPN or the caches
+
+
+@app.get("/api/status")
+def status():
+    """Diagnostics: forecast fetch state and what is cached (does not load anything)."""
+    with _data_lock:
+        loaded = {y: {"loaded_at": d.loaded_at,
+                      "forecast_failed": sum(1 for w in d.weather.values() if w.get("forecast_failed"))}
+                  for y, d in _seasons.items()}
+        views = len(_views)
+    return jsonify({"forecast": dict(weather.forecast_status), "seasons": loaded, "views": views,
+                    "trajectory_jobs": [{"season": k[0], "status": v["status"], "weeks_done": len(v["points"])}
+                                        for k, v in list(_traj.items())]})
 
 
 if __name__ == "__main__":

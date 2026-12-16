@@ -1,3 +1,4 @@
+import json
 import pytest
 
 from nfl_odds import weather as W
@@ -67,3 +68,65 @@ def test_hourly_table_matches_dict():
     assert W._summarize(a, "climate")["temp_f"] == pytest.approx(W._summarize(b, "climate")["temp_f"], abs=0.05)
     empty = W.HourlyTable({})
     assert len(empty) == 0 and "2020-01-01T00:00" not in empty and not W._climate_samples(empty, ko)
+
+
+# ---------------------------------------------------------------- forecast fetching (no network)
+class _Resp:
+    def __init__(self, status, body, headers=None):
+        self.status_code, self._body, self.headers = status, body, headers or {}
+        self.ok = status < 400
+        self.text = json.dumps(body)
+
+    def json(self):
+        return self._body
+
+
+def _loc(temp):
+    return {"hourly": {"time": ["2026-12-20T18:00"], "temperature_2m": [temp], "wind_speed_10m": [5.0],
+                       "precipitation": [0.0], "snowfall": [0.0]}}
+
+
+@pytest.fixture
+def fc_env(monkeypatch, tmp_path):
+    from nfl_odds import weather as W
+    monkeypatch.setattr(W, "DATA_DIR", tmp_path)
+    sleeps = []
+    monkeypatch.setattr(W.time, "sleep", sleeps.append)
+    return W, tmp_path, sleeps
+
+
+def test_forecasts_retry_429_then_batch(fc_env, monkeypatch):
+    W, tmp, sleeps = fc_env
+    calls = []
+    replies = [_Resp(429, {"error": True, "reason": "Minutely API request limit exceeded"}, {"Retry-After": "9"}),
+               _Resp(200, [_loc(30.0), _loc(40.0)])]
+    def fake_get(url, params, headers, timeout):
+        calls.append(params)
+        return replies.pop(0)
+    monkeypatch.setattr(W.requests, "get", fake_get)
+    out = W.forecasts(["GB", "BUF"])
+    assert len(calls) == 2 and calls[0]["latitude"].count(",") == 1        # one batched call per attempt
+    assert sleeps == [9.0]                                                   # honoured Retry-After
+    assert out["BUF"]["2026-12-20T18:00"][0] == 30.0 and out["GB"]["2026-12-20T18:00"][0] == 40.0   # sorted order
+    assert W.forecast_status["ok"] is True and (tmp / "forecast_GB.json").exists()
+    assert W.forecasts(["GB"]) == {"GB": json.loads((tmp / "forecast_GB.json").read_text())}   # fresh: from disk
+
+
+def test_forecasts_fail_uses_old_file_and_reports(fc_env, monkeypatch):
+    W, tmp, sleeps = fc_env
+    old = {"2026-12-20T18:00": [20.0, 3.0, 0.0, 0.0]}
+    (tmp / "forecast_GB.json").write_text(json.dumps(old))
+    import os
+    os.utime(tmp / "forecast_GB.json", (0, 0))                              # stale
+    monkeypatch.setattr(W.requests, "get", lambda *a, **k: _Resp(503, {"reason": "down"}))
+    out = W.forecasts(["GB", "CHI"])
+    assert out == {"GB": old}                                                # stale beats nothing
+    assert len(sleeps) == len(W.FORECAST_RETRY_WAITS)
+    st = W.forecast_status
+    assert st["ok"] is False and "503" in st["error"] and st["missing"] == ["CHI"]
+
+
+def test_forecasts_bad_request_not_retried(fc_env, monkeypatch):
+    W, tmp, sleeps = fc_env
+    monkeypatch.setattr(W.requests, "get", lambda *a, **k: _Resp(400, {"reason": "bad"}))
+    assert W.forecasts(["GB"]) == {} and sleeps == []

@@ -348,7 +348,9 @@ function weatherInfo(w) {
   else if (w.temp_f < 32) k = "cold";
   const text = `${typical ? "~" : ""}${Math.round(w.temp_f)}° · ${Math.round(w.wind_mph)} mph`;
   const tipText = [
-    typical ? "<b>Typical weather</b> for this stadium and date over the 5 seasons before (too far out for a forecast)."
+    typical && w.forecast_failed
+      ? "<b>Typical weather</b> for this stadium and date. The forecast service is not answering right now; the server retries every few minutes and switches to the forecast when it gets one."
+    : typical ? "<b>Typical weather</b> for this stadium and date over the 5 seasons before (too far out for a forecast)."
       : observed ? "<b>Observed weather</b> for the 3 hours from kickoff (ERA5 archive), standing in for the forecast available at the time."
         : "<b>Forecast</b> for the 3 hours from kickoff (Open-Meteo).",
     `Temperature ${w.temp_f}°F · wind ${w.wind_mph} mph`,
@@ -581,7 +583,7 @@ function fillConfig() {
     const [mod, name] = el.dataset.cfg.split(".");
     const v = state.config?.[mod]?.[name];
     if (v === undefined) return;
-    el.textContent = typeof v === "number" && !Number.isInteger(v) ? +v.toFixed(4) : v;
+    el.textContent = Array.isArray(v) ? v.join(", ") : typeof v === "number" && !Number.isInteger(v) ? +v.toFixed(4) : v;
   });
 }
 

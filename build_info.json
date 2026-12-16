@@ -1,6 +1,6 @@
 {
   "version": "1.0 (initial version)",
-  "measured_at": "2026-12-16T19:07:05+00:00",
+  "measured_at": "2026-12-16T19:34:10+00:00",
   "tool": "Claude Code (VS Code extension)",
   "model": "Claude Opus 5.5 (claude-opus-5-5)",
   "effort": "High",
@@ -9,20 +9,20 @@
       {
         "group": "Python: model & data (nfl_odds/)",
         "files": 7,
-        "lines": 1367,
-        "nonblank": 1143
+        "lines": 1462,
+        "nonblank": 1228
       },
       {
         "group": "Python: web server (app.py)",
         "files": 1,
-        "lines": 257,
-        "nonblank": 204
+        "lines": 301,
+        "nonblank": 244
       },
       {
         "group": "Python: tests (tests/)",
         "files": 9,
-        "lines": 553,
-        "nonblank": 440
+        "lines": 616,
+        "nonblank": 490
       },
       {
         "group": "Python: tooling (tools/)",
@@ -33,14 +33,14 @@
       {
         "group": "JavaScript (static/app.js)",
         "files": 1,
-        "lines": 1025,
-        "nonblank": 952
+        "lines": 1027,
+        "nonblank": 954
       },
       {
         "group": "HTML (static/index.html)",
         "files": 1,
-        "lines": 561,
-        "nonblank": 521
+        "lines": 568,
+        "nonblank": 528
       },
       {
         "group": "CSS (static/style.css)",
@@ -56,31 +56,31 @@
       }
     ],
     "files": 24,
-    "lines": 4420,
-    "nonblank": 3882,
-    "docs_lines": 87
+    "lines": 4631,
+    "nonblank": 4066,
+    "docs_lines": 92
   },
   "usage": {
-    "api_calls": 236,
+    "api_calls": 255,
     "models": {
-      "claude-opus-5-5": 234,
+      "claude-opus-5-5": 253,
       "claude-haiku-5-5": 2
     },
     "tokens": {
-      "input_tokens": 504,
-      "cache_creation_input_tokens": 583375,
-      "cache_read_input_tokens": 43445417,
-      "output_tokens": 337035,
-      "input_total": 44029296,
-      "total": 44366331
+      "input_tokens": 544,
+      "cache_creation_input_tokens": 606796,
+      "cache_read_input_tokens": 48675192,
+      "output_tokens": 356620,
+      "input_total": 49282532,
+      "total": 49639152
     },
     "tool_calls": {
-      "Bash": 155,
+      "Bash": 174,
       "Read": 39,
       "Write": 27,
       "PowerShell": 25,
+      "TaskStop": 8,
       "Edit": 7,
-      "TaskStop": 7,
       "ExitPlanMode": 5,
       "AskUserQuestion": 4,
       "ToolSearch": 3,
@@ -100,7 +100,7 @@
     },
     "compactions": 1,
     "session_start": "2026-12-16T17:08:57.616000+00:00",
-    "session_end": "2026-12-16T19:07:03.378000+00:00",
-    "minutes": 118
+    "session_end": "2026-12-16T19:34:08.243000+00:00",
+    "minutes": 145
   }
 }

@@ -82,6 +82,11 @@ Notes:
 - **Memory.** About 110 MB resident after a live run, a replay and three week-by-week jobs, so it fits the 512 MB
   plans. `PRELOAD_SEASONS=current` loads past seasons on demand; `MAX_VIEWS` caps cached replay views (default 40).
 - **Free plan** instances sleep after 15 minutes without traffic and take about a minute to wake.
+- **Speed.** Render's small instances get a fraction of a CPU: 10,000 simulated seasons took about 19 s there
+  (3 s on a laptop), so the page defaults to 5,000.
+- **Weather forecasts** for all stadiums come from one Open-Meteo request, retried on rate limits and server errors.
+  If it still fails, games show typical weather (the tooltip says why) and a background thread retries every 5 minutes.
+  `GET /api/status` shows the last forecast error; failures are also in Render's log.
 - Next season: the weather archives are named for the season they serve (`archive_*_2026.json`). When ESPN's
   current season becomes 2027, run the app locally once so it downloads `archive_*_2027.json`, then commit them
   (and add `season_2026.json` / `pass_rates_2026.json` to the committed list in `.gitignore`).

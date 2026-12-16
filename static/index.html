@@ -35,8 +35,8 @@
           <span>Simulations</span>
           <select id="sims">
             <option value="2000">2,000</option>
-            <option value="5000">5,000</option>
-            <option value="10000" selected>10,000</option>
+            <option value="5000" selected>5,000</option>
+            <option value="10000">10,000</option>
             <option value="25000">25,000</option>
           </select>
         </label>
@@ -211,6 +211,7 @@
               <tr><td><code>GET /api/odds?sims=N</code></td><td>Same with default settings</td></tr>
               <tr><td><code>POST /api/refresh</code></td><td>Bypass cache TTLs and re-ingest</td></tr>
               <tr><td><code>GET /api/config</code></td><td>Model constants (the numbers on these pages)</td></tr>
+              <tr><td><code>GET /api/status</code></td><td>Diagnostics: forecast fetch state and last error, loaded seasons, cached views, week-by-week jobs</td></tr>
             </table>
           </section>
 
@@ -227,9 +228,15 @@
                 <tr><td><b>ESPN core API</b><br>team season statistics</td>
                   <td><code>passingAttempts</code>, <code>rushingAttempts</code> → pass rate</td><td>12 h</td></tr>
                 <tr><td><b>Open-Meteo forecast</b></td>
-                  <td>hourly <code>temperature_2m</code>, <code>wind_speed_10m</code>, <code>precipitation</code>, <code>snowfall</code>, 16 days</td><td>3 h per stadium</td></tr>
+                  <td>hourly <code>temperature_2m</code>, <code>wind_speed_10m</code>, <code>precipitation</code>, <code>snowfall</code>, 16 days.
+                    All stadiums with a game in range in <b>one</b> multi-location request, retried on 429/5xx/network errors
+                    (waits <span data-cfg="weather.FORECAST_RETRY_WAITS">2, 6, 15</span> s, or the server's <code>Retry-After</code>).
+                    If it still fails: the last forecast on disk, else typical weather flagged as such, and a background
+                    retry every 5 minutes (hourly refresh otherwise).</td><td>3 h per stadium</td></tr>
                 <tr><td><b>Open-Meteo archive</b> (ERA5 reanalysis)</td>
-                  <td>same variables for Dec 1 – Jan 20 over the last <span data-cfg="weather.CLIMATE_YEARS">5</span> seasons, filtered to Dec/Jan hours before caching</td><td>permanent</td></tr>
+                  <td>same variables, every Sep–Jan hour since <span data-cfg="weather.ARCHIVE_START">2016-09-01</span> (one request per
+                    stadium, rate-limited, downloaded in the background). Feeds typical weather (the
+                    <span data-cfg="weather.CLIMATE_YEARS">5</span> seasons before a game) and observed weather for replays</td><td>permanent</td></tr>
                 <tr><td><b>ESPN logos</b></td><td>96 px PNG, light and dark variants</td><td>permanent (served locally)</td></tr>
               </tbody>
             </table>
